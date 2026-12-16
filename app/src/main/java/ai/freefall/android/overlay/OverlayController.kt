@@ -2,6 +2,7 @@ package ai.freefall.android.overlay
 
 import android.accessibilityservice.AccessibilityService
 import android.content.Context
+import android.content.Intent
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.os.Handler
@@ -11,6 +12,8 @@ import android.view.WindowManager
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
+import android.widget.Toast
+import ai.freefall.android.capture.ScreenCaptureService
 import ai.freefall.android.safety.KillSwitch
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -52,7 +55,14 @@ class OverlayController(
                 text = "STOP Freefall"
                 setTextColor(Color.WHITE)
                 setBackgroundColor(Color.rgb(200, 40, 40))
-                setOnClickListener { killSwitch.trigger("Overlay Stop button") }
+                setOnClickListener {
+                    killSwitch.trigger("Overlay Stop button")
+                    hide()
+                    runCatching {
+                        service.stopService(Intent(service, ScreenCaptureService::class.java))
+                    }
+                    Toast.makeText(service, "Freefall stopped", Toast.LENGTH_SHORT).show()
+                }
             }
             container.addView(stopBtn)
 

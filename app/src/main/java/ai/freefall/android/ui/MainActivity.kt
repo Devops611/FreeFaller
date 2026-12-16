@@ -89,10 +89,19 @@ fun FreefallHomeScreen(app: FreefallApp) {
     var runningJob by remember { mutableStateOf<Job?>(null) }
     val stopped by app.killSwitch.stoppedFlow.collectAsState()
 
+    LaunchedEffect(stopped) {
+        if (stopped) {
+            runningJob?.cancel()
+            runningJob = null
+            statusText = app.killSwitch.reason ?: "Stopped"
+        }
+    }
+
     val projectionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) { res ->
         if (res.resultCode == Activity.RESULT_OK && res.data != null) {
+            app.killSwitch.reset()
             val svcIntent = Intent(context, ScreenCaptureService::class.java).apply {
                 putExtra(ScreenCaptureService.EXTRA_RESULT_CODE, res.resultCode)
                 putExtra(ScreenCaptureService.EXTRA_RESULT_DATA, res.data)
