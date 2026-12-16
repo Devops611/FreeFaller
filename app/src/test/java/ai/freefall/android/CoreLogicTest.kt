@@ -4,11 +4,19 @@ import ai.freefall.android.brain.Command
 import ai.freefall.android.brain.LineParser
 import ai.freefall.android.brain.ParseResult
 import ai.freefall.android.capture.FrameGate
+import ai.freefall.android.control.ActionExecutor
 import ai.freefall.android.control.DisplayGeometry
 import ai.freefall.android.control.Mapping
+import ai.freefall.android.providers.AnthropicProvider
+import ai.freefall.android.providers.GeminiProvider
+import ai.freefall.android.providers.OpenAiResponsesProvider
+import ai.freefall.android.providers.OpenRouterProvider
 import ai.freefall.android.safety.SafetyGate
 import ai.freefall.android.safety.VerdictAction
+import ai.freefall.android.storage.InMemoryKeyStorage
+import ai.freefall.android.storage.ProviderKind
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -54,5 +62,50 @@ class CoreLogicTest {
         val fast = gate.assess(Command.ElType("type #2 \"hello\"", 2, "hello"), targetLabel = "Search")
         assertEquals(VerdictAction.ALLOW, fast.action)
         assertTrue(fast.fastPath)
+    }
+
+    @Test
+    fun keyStorageContractCreatesProvidersAndNeverExposesKeys() {
+        val store = InMemoryKeyStorage()
+        assertEquals(ProviderKind.OPENAI, store.getSelectedProvider())
+        assertNull(store.createProvider())
+
+        val secret = "sk-test-super-secret-1234567890"
+        store.setApiKey(ProviderKind.GEMINI, "  $secret  ")
+        store.setSelectedProvider(ProviderKind.GEMINI)
+        store.setModel(ProviderKind.GEMINI, "gemini-2.5-pro")
+
+        assertTrue(store.hasApiKey(ProviderKind.GEMINI))
+        assertEquals("gemini-2.5-pro", store.getModel(ProviderKind.GEMINI))
+        assertFalse(store.toString().contains(secret))
+
+        val gemini = store.createProvider()
+        assertTrue(gemini is GeminiProvider)
+        assertEquals("gemini:gemini-2.5-pro", gemini?.name)
+
+        store.setApiKey(ProviderKind.OPENAI, "sk-openai-1234567890")
+        assertTrue(store.createProvider(ProviderKind.OPENAI) is OpenAiResponsesProvider)
+        store.setApiKey(ProviderKind.ANTHROPIC, "sk-ant-1234567890")
+        assertTrue(store.createProvider(ProviderKind.ANTHROPIC) is AnthropicProvider)
+        store.setApiKey(ProviderKind.OPENROUTER, "sk-or-1234567890")
+        assertTrue(store.createProvider(ProviderKind.OPENROUTER) is OpenRouterProvider)
+
+        store.setApiKey(ProviderKind.GEMINI, "")
+        assertFalse(store.hasApiKey(ProviderKind.GEMINI))
+        assertNull(store.createProvider(ProviderKind.GEMINI))
+    }
+
+    @Test
+    fun resolveLaunchablePackageMatchesPackageExactLabelAndPartial() {
+        val apps = listOf(
+            "com.android.settings" to "Settings",
+            "com.google.android.gm" to "Gmail",
+            "com.example.notes" to "Quick Notes"
+        )
+        assertEquals("com.android.settings", ActionExecutor.resolveLaunchablePackage("com.android.settings", apps))
+        assertEquals("com.google.android.gm", ActionExecutor.resolveLaunchablePackage("gmail", apps))
+        assertEquals("com.example.notes", ActionExecutor.resolveLaunchablePackage("notes", apps))
+        assertNull(ActionExecutor.resolveLaunchablePackage("nonexistent", apps))
+        assertNull(ActionExecutor.resolveLaunchablePackage("   ", apps))
     }
 }

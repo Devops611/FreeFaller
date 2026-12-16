@@ -3,7 +3,10 @@ package ai.freefall.android.capture
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.Service
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
 import android.graphics.PixelFormat
@@ -34,6 +37,36 @@ class ScreenCaptureService : Service() {
     private val gate = FrameGate()
     private val seq = AtomicLong(0)
     private var lastSentS = -1.0
+    private var screenOffRegistered = false
+
+    private val screenOffReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == Intent.ACTION_SCREEN_OFF) {
+                (application as FreefallApp).killSwitch.trigger("Screen turned off")
+            }
+        }
+    }
+
+    private val projectionCallback = object : MediaProjection.Callback() {
+        override fun onStop() {
+            cleanupCapture(stopProjection = false)
+            stopSelf()
+        }
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        if (!screenOffRegistered) {
+            val filter = IntentFilter(Intent.ACTION_SCREEN_OFF)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                registerReceiver(screenOffReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                @Suppress("UnspecifiedRegisterReceiverFlag")
+                registerReceiver(screenOffReceiver, filter)
+            }
+            screenOffRegistered = true
+        }
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -47,6 +80,7 @@ class ScreenCaptureService : Service() {
             intent?.getParcelableExtra(EXTRA_RESULT_DATA)
         }
         if (data != null) {
+            cleanupCapture(stopProjection = true)
             val mgr = getSystemService(MediaProjectionManager::class.java)
             projection = mgr.getMediaProjection(resultCode, data)
             startVirtualDisplay()
@@ -125,6 +159,8 @@ class ScreenCaptureService : Service() {
             }
         }, handler)
 
+        projection?.registerCallback(projectionCallback, handler)
+
         virtualDisplay = projection?.createVirtualDisplay(
             "FreefallCapture",
             shotW,
@@ -137,11 +173,29 @@ class ScreenCaptureService : Service() {
         )
     }
 
-    override fun onDestroy() {
+    @Synchronized
+    private fun cleanupCapture(stopProjection: Boolean) {
         virtualDisplay?.release()
+        virtualDisplay = null
         imageReader?.close()
-        projection?.stop()
+        imageReader = null
+        projection?.let { proj ->
+            runCatching { proj.unregisterCallback(projectionCallback) }
+            if (stopProjection) {
+                runCatching { proj.stop() }
+            }
+        }
+        projection = null
         captureThread?.quitSafely()
+        captureThread = null
+    }
+
+    override fun onDestroy() {
+        if (screenOffRegistered) {
+            runCatching { unregisterReceiver(screenOffReceiver) }
+            screenOffRegistered = false
+        }
+        cleanupCapture(stopProjection = true)
         super.onDestroy()
     }
 

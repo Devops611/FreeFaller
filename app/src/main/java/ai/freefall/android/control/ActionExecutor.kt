@@ -2,7 +2,11 @@ package ai.freefall.android.control
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
+import android.content.Intent
+import android.content.pm.ApplicationInfo
+import android.content.pm.PackageManager
 import android.graphics.Path
+import android.os.Build
 import android.os.Bundle
 import android.view.accessibility.AccessibilityNodeInfo
 import ai.freefall.android.brain.Command
@@ -78,8 +82,69 @@ class ActionExecutor(
                 }
             }
             is Command.Say, is Command.Done, is Command.Wait, is Command.Point -> ExecResult(true, "noop")
-            is Command.Open, is Command.Type -> ExecResult(false, "none", "wire to PackageManager / focused node")
+            is Command.Open -> execOpen(cmd.target)
+            is Command.Type -> execTypeFocused(cmd.text)
         }
+    }
+
+    private fun execOpen(rawTarget: String): ExecResult {
+        val target = rawTarget.trim()
+        if (target.isEmpty()) {
+            return ExecResult(false, "open", "empty_target")
+        }
+        val pm = service.packageManager
+        val directIntent = pm.getLaunchIntentForPackage(target)
+        val launchIntent = if (directIntent != null) {
+            directIntent
+        } else {
+            val apps = installedApplicationsCompat(pm)
+            val launchableCandidates = apps.mapNotNull { info ->
+                if (pm.getLaunchIntentForPackage(info.packageName) == null) return@mapNotNull null
+                val label = pm.getApplicationLabel(info)?.toString()?.trim().orEmpty()
+                info.packageName to label
+            }
+            val resolvedPkg = resolveLaunchablePackage(target, launchableCandidates)
+                ?: return ExecResult(false, "open", "app_not_found: $target")
+            pm.getLaunchIntentForPackage(resolvedPkg)
+                ?: return ExecResult(false, "open", "no_launch_intent: $resolvedPkg")
+        }
+
+        launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        return runCatching {
+            service.startActivity(launchIntent)
+            ExecResult(true, "open")
+        }.getOrElse { e ->
+            ExecResult(false, "open", e.message ?: "launch_failed")
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun installedApplicationsCompat(pm: PackageManager): List<ApplicationInfo> =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            pm.getInstalledApplications(PackageManager.ApplicationInfoFlags.of(0L))
+        } else {
+            pm.getInstalledApplications(0)
+        }
+
+    private fun execTypeFocused(text: String): ExecResult {
+        val root = service.rootInActiveWindow
+            ?: return ExecResult(false, "ax-type", "no_active_window")
+        val focused = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+            ?: return ExecResult(false, "ax-type", "no_focused_input")
+        if (!focused.isEditable) {
+            return ExecResult(false, "ax-type", "focused_node_not_editable")
+        }
+        if (!focused.isEnabled) {
+            return ExecResult(false, "ax-type", "focused_node_disabled")
+        }
+        if (focused.isPassword) {
+            return ExecResult(false, "ax-type", "refused: focused field is a password field")
+        }
+        val args = Bundle().apply {
+            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
+        }
+        val ok = focused.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+        return ExecResult(ok, "ax-type", if (ok) null else "ax_set_text_failed")
     }
 
     private suspend fun execElement(
@@ -127,4 +192,27 @@ class ActionExecutor(
                 cont.resume(ExecResult(false, via, "dispatchGesture_rejected"))
             }
         }
+
+    companion object {
+        /**
+         * Resolves a target app name or package name against `(packageName, label)` pairs.
+         * Priority: exact package name -> exact label (case-insensitive) -> partial label/package.
+         */
+        fun resolveLaunchablePackage(
+            target: String,
+            candidates: List<Pair<String, String>>
+        ): String? {
+            val q = target.trim()
+            if (q.isEmpty()) return null
+            candidates.firstOrNull { (pkg, _) -> pkg.equals(q, ignoreCase = true) }
+                ?.let { return it.first }
+            candidates.firstOrNull { (_, label) -> label.equals(q, ignoreCase = true) }
+                ?.let { return it.first }
+            candidates.firstOrNull { (_, label) -> label.contains(q, ignoreCase = true) }
+                ?.let { return it.first }
+            candidates.firstOrNull { (pkg, _) -> pkg.contains(q, ignoreCase = true) }
+                ?.let { return it.first }
+            return null
+        }
+    }
 }
