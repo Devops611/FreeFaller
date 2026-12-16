@@ -149,14 +149,11 @@ class TelemetryLogger(
         }
 
         fun redactCommand(cmd: Command, isPasswordField: Boolean = false): String {
-            if (isPasswordField && (cmd is Command.Type || cmd is Command.ElType)) {
-                return when (cmd) {
-                    is Command.ElType -> "type #${cmd.id} [redacted]"
-                    is Command.Type -> "type [redacted]"
-                    else -> cmd.raw
-                }
+            return when {
+                cmd is Command.Type -> "type [redacted]"
+                isPasswordField && cmd is Command.ElType -> "type #${cmd.id} [redacted]"
+                else -> redactSecrets(cmd.raw)
             }
-            return redactSecrets(cmd.raw)
         }
     }
 }

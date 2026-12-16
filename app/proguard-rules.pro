@@ -56,3 +56,5 @@
 # --- androidx.security:security-crypto & Tink ---
 -dontwarn com.google.errorprone.annotations.**
 -dontwarn com.google.crypto.tink.**
+-keepclassmembers class * extends com.google.crypto.tink.shaded.protobuf.GeneratedMessageLite { <fields>; }
+-keep class com.google.crypto.tink.proto.** { *; }

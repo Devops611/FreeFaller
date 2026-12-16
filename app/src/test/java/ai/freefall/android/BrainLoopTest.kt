@@ -271,9 +271,12 @@ class BrainLoopTest {
 
     @Test
     fun replanWatchInterruptsTurnWithoutClosedSendChannelError() = runTest {
-        val clock = SessionClock()
+        val clock = SessionClock { testScheduler.currentTime * 1_000_000L }
         val ring = FrameRing()
         ring.push(testFrame(seq = 1L, changed = true, timestampS = 0.0))
+        val runsDir = tempFolder.newFolder("runs-replan")
+        val telemetry = TelemetryLogger(runsDir, clock, sessionId = "replan-test")
+        val executed = mutableListOf<Command>()
 
         val replanDecider = object : Decider {
             override val name: String = "replan-test"
@@ -297,13 +300,13 @@ class BrainLoopTest {
                                 jpeg = byteArrayOf(1, 2, 3),
                                 width = 720,
                                 height = 1280,
-                                timestampS = clock.now() + 1.0,
+                                timestampS = clock.now() + 0.01,
                                 display = DisplayGeometry(1080, 1920, 2f),
                                 changed = true,
                                 changedRect = intArrayOf(0, 0, 720, 1280)
                             )
                         )
-                        delay(500)
+                        delay(1200)
                         emit("click 100 100\n")
                     } else {
                         emit("done \"replanned ok\"\n")
@@ -317,19 +320,27 @@ class BrainLoopTest {
             frameRing = ring,
             decider = replanDecider,
             clock = clock,
+            telemetry = telemetry,
             config = BrainConfig(
                 mode = ExecutionMode.BACKGROUND,
                 maxTurns = 4,
                 earlyDoneThreshold = null
             ),
             replanPollMs = 10L,
-            executeCommand = { _, _, _ -> ExecResult(ok = true, via = "test") }
+            executeCommand = { cmd, _, _ ->
+                executed.add(cmd)
+                ExecResult(ok = true, via = "test")
+            }
         )
 
         val result = loop.run("Complete task after unexpected dialog")
+        telemetry.close()
+
         assertEquals(RunStatus.DONE, result.status)
         assertEquals("replanned ok", result.summary)
         assertEquals(2, result.turns)
+        assertTrue(executed.none { it is Command.Click })
+        assertTrue(telemetry.file!!.readText().contains(""""type":"needs_replan""""))
     }
 
     @Test
@@ -339,7 +350,7 @@ class BrainLoopTest {
 
         val provider = FakeProvider(
             listOf(
-                listOf("type \"sk-secretkey12345\"\n", "done \"typed\"\n")
+                listOf("type \"sk-secretkey12345\"\n", "type \"hunter2\"\n", "done \"typed\"\n")
             )
         )
 
@@ -355,12 +366,70 @@ class BrainLoopTest {
         assertEquals(RunStatus.DONE, result.status)
         assertTrue(result.timings.isNotEmpty())
         assertFalse(result.timings.any { it.command.contains("sk-secretkey12345") })
-        assertTrue(result.timings.any { it.command.contains("[redacted]") })
+        assertFalse(result.timings.any { it.command.contains("hunter2") })
+        assertTrue(result.timings.any { it.command == "type [redacted]" })
 
         val redactedElType = TelemetryLogger.redactCommand(
             Command.ElType("type #2 \"mySecretPass\"", 2, "mySecretPass"),
             isPasswordField = true
         )
         assertEquals("type #2 [redacted]", redactedElType)
+    }
+
+    @Test
+    fun norm1000RescalesClickDragScrollAndPointToScreenshotPixels() = runTest {
+        val ring = FrameRing()
+        ring.push(testFrame()) // 720x1280
+
+        val executed = mutableListOf<Command>()
+        val pointed = mutableListOf<Command.Point>()
+        val provider = FakeProvider(
+            listOf(
+                listOf(
+                    "click 900 1000\n",
+                    "drag 100 200 500 500\n",
+                    "scroll 500 250 0 -400\n",
+                    "point 1000 500 \"Target\"\n",
+                    "done \"rescaled\"\n"
+                )
+            )
+        )
+
+        val loop = BrainLoop(
+            provider = provider,
+            frameRing = ring,
+            decider = LocalDecider(),
+            norm1000 = true,
+            config = BrainConfig(mode = ExecutionMode.BACKGROUND, maxTurns = 3),
+            executeCommand = { cmd, _, _ ->
+                executed.add(cmd)
+                ExecResult(ok = true, via = "test")
+            },
+            onPoint = { pt -> pointed.add(pt) }
+        )
+
+        val result = loop.run("Test norm1000 rescaling")
+        assertEquals(RunStatus.DONE, result.status)
+
+        val click = executed.filterIsInstance<Command.Click>().single()
+        assertEquals(648, click.x)
+        assertEquals(1279, click.y)
+
+        val drag = executed.filterIsInstance<Command.Drag>().single()
+        assertEquals(72, drag.x1)
+        assertEquals(256, drag.y1)
+        assertEquals(360, drag.x2)
+        assertEquals(640, drag.y2)
+
+        val scroll = executed.filterIsInstance<Command.Scroll>().single()
+        assertEquals(360, scroll.x)
+        assertEquals(320, scroll.y)
+        assertEquals(0, scroll.dx)
+        assertEquals(-400, scroll.dy)
+
+        val pt = pointed.single()
+        assertEquals(719, pt.x)
+        assertEquals(640, pt.y)
+        assertEquals("Target", pt.label)
     }
 }

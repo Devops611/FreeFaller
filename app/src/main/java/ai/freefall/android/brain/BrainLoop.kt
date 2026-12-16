@@ -25,6 +25,7 @@ import kotlinx.coroutines.launch
 import java.util.Collections
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
+import kotlin.math.roundToInt
 
 enum class RunStatus {
     DONE,
@@ -339,7 +340,7 @@ class BrainLoop(
         )
         val userContext = PromptBuilder.buildContext(
             task = task,
-            elementsText = table?.toPromptLines(mapping)?.joinToString("\n"),
+            elementsText = table?.toPromptLines(mapping, norm1000 = norm1000)?.joinToString("\n"),
             feedback = feedbackSnapshot,
             history = historySnapshot,
             turn = turn,
@@ -353,7 +354,8 @@ class BrainLoop(
         val parser = LineParser(
             width = frame.width,
             height = frame.height,
-            validElementIds = table?.ids ?: emptySet()
+            validElementIds = table?.ids ?: emptySet(),
+            norm1000 = norm1000
         )
         val channel = Channel<QueuedCommand>(Channel.UNLIMITED)
         val requestT = clock.now()
@@ -411,7 +413,8 @@ class BrainLoop(
                 val timing = queued.timing
 
                 if (config.mode == ExecutionMode.GUIDE && !cmd.isGuideSafe) {
-                    val safeCmd = TelemetryLogger.redactCommand(cmd)
+                    val elPassword = (cmd as? Command.ElType)?.let { table?.get(it.id)?.isPassword } ?: false
+                    val safeCmd = TelemetryLogger.redactCommand(cmd, elPassword)
                     feedback.add("Refused $safeCmd: Guide mode never operates the device.")
                     refusedTurn = true
                     telemetry?.logEvent("guide_refused", "command" to safeCmd)
@@ -553,18 +556,20 @@ class BrainLoop(
                             throw CancellationException("turn interrupted")
                         }
                         if (res is ParseResult.Parsed) {
+                            val cmd = if (norm1000) rescaleNorm1000(res.command, frame.width, frame.height) else res.command
+                            val elPassword = (cmd as? Command.ElType)?.let { table?.get(it.id)?.isPassword } ?: false
                             val lineDoneT = clock.now()
                             val timing = ActionTiming(
                                 turn = turn,
                                 index = index++,
-                                command = TelemetryLogger.redactCommand(res.command),
+                                command = TelemetryLogger.redactCommand(cmd, elPassword),
                                 frameT = frame.timestampS,
                                 requestT = requestT,
                                 headersT = headersT,
                                 lineStartT = lineStartT,
                                 lineDoneT = lineDoneT
                             )
-                            channel.send(QueuedCommand(res.command, timing))
+                            channel.send(QueuedCommand(cmd, timing))
                             lineStartT = clock.now()
                         } else if (res is ParseResult.Rejected) {
                             feedback.add("Invalid command '${res.raw}': ${res.reason}")
@@ -577,18 +582,20 @@ class BrainLoop(
                             throw CancellationException("turn interrupted")
                         }
                         if (res is ParseResult.Parsed) {
+                            val cmd = if (norm1000) rescaleNorm1000(res.command, frame.width, frame.height) else res.command
+                            val elPassword = (cmd as? Command.ElType)?.let { table?.get(it.id)?.isPassword } ?: false
                             val lineDoneT = clock.now()
                             val timing = ActionTiming(
                                 turn = turn,
                                 index = index++,
-                                command = TelemetryLogger.redactCommand(res.command),
+                                command = TelemetryLogger.redactCommand(cmd, elPassword),
                                 frameT = frame.timestampS,
                                 requestT = requestT,
                                 headersT = headersT ?: requestT,
                                 lineStartT = lineStartT ?: requestT,
                                 lineDoneT = lineDoneT
                             )
-                            channel.send(QueuedCommand(res.command, timing))
+                            channel.send(QueuedCommand(cmd, timing))
                         } else if (res is ParseResult.Rejected) {
                             feedback.add("Invalid command '${res.raw}': ${res.reason}")
                         }
@@ -684,5 +691,23 @@ class BrainLoop(
             )
         }
         return null
+    }
+
+    private fun rescaleNorm1000(cmd: Command, width: Int, height: Int): Command {
+        fun sx(v: Int): Int = (v.coerceIn(0, 1000) * width / 1000.0)
+            .roundToInt()
+            .coerceIn(0, (width - 1).coerceAtLeast(0))
+
+        fun sy(v: Int): Int = (v.coerceIn(0, 1000) * height / 1000.0)
+            .roundToInt()
+            .coerceIn(0, (height - 1).coerceAtLeast(0))
+
+        return when (cmd) {
+            is Command.Click -> cmd.copy(x = sx(cmd.x), y = sy(cmd.y))
+            is Command.Drag -> cmd.copy(x1 = sx(cmd.x1), y1 = sy(cmd.y1), x2 = sx(cmd.x2), y2 = sy(cmd.y2))
+            is Command.Scroll -> cmd.copy(x = sx(cmd.x), y = sy(cmd.y))
+            is Command.Point -> cmd.copy(x = sx(cmd.x), y = sy(cmd.y))
+            else -> cmd
+        }
     }
 }

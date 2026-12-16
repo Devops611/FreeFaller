@@ -102,7 +102,8 @@ sealed interface ParseResult {
 class LineParser(
     private val width: Int,
     private val height: Int,
-    private val validElementIds: Set<Int> = emptySet()
+    private val validElementIds: Set<Int> = emptySet(),
+    private val norm1000: Boolean = false
 ) {
     private val buffer = StringBuilder()
 
@@ -150,7 +151,9 @@ class LineParser(
                     ParseResult.Rejected(rawLine, "expected X Y")
                 } else {
                     val count = if (verb.startsWith("double")) 2 else 1
-                    ParseResult.Parsed(Command.Click(rawLine, x.coerceIn(0, width - 1), y.coerceIn(0, height - 1), count = count))
+                    val maxX = if (norm1000) 1000 else (width - 1).coerceAtLeast(0)
+                    val maxY = if (norm1000) 1000 else (height - 1).coerceAtLeast(0)
+                    ParseResult.Parsed(Command.Click(rawLine, x.coerceIn(0, maxX), y.coerceIn(0, maxY), count = count))
                 }
             }
             "drag" -> {

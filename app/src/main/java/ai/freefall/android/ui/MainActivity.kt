@@ -275,11 +275,16 @@ fun FreefallHomeScreen(app: FreefallApp) {
                                         ?: ExecResult(false, "none", "AccessibilityService not connected")
                                 },
                                 confirmAction = { cmd, verdict ->
-                                    val summary = TelemetryLogger.redactCommand(cmd)
+                                    val isPasswordField = verdict.reason.contains("password", ignoreCase = true)
+                                    val summary = TelemetryLogger.redactCommand(cmd, isPasswordField = isPasswordField)
                                     overlay?.confirm(summary, verdict.reason) ?: false
                                 },
                                 elementTableProvider = { axService?.currentElementTable() },
-                                onSay = { msg -> statusText = "Say: $msg" },
+                                onSay = { msg ->
+                                    scope.launch(Dispatchers.Main.immediate) {
+                                        statusText = "Say: $msg"
+                                    }
+                                },
                                 onPoint = { pt ->
                                     val latest = app.frameRing.newest()
                                     if (latest != null && overlay != null) {

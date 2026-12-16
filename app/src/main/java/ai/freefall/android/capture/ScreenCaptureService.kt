@@ -8,6 +8,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ServiceInfo
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.PixelFormat
 import android.hardware.display.DisplayManager
@@ -37,6 +38,7 @@ class ScreenCaptureService : Service() {
     private val gate = FrameGate()
     private val seq = AtomicLong(0)
     private var lastSentS = -1.0
+    private var currentDisplay: DisplayGeometry? = null
     private var screenOffRegistered = false
 
     private val screenOffReceiver = object : BroadcastReceiver() {
@@ -81,11 +83,18 @@ class ScreenCaptureService : Service() {
         }
         if (data != null) {
             cleanupCapture(stopProjection = true)
+            gate.reset()
+            lastSentS = -1.0
             val mgr = getSystemService(MediaProjectionManager::class.java)
             projection = mgr.getMediaProjection(resultCode, data)
             startVirtualDisplay()
         }
         return START_NOT_STICKY
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        recreateVirtualDisplayIfNeeded()
     }
 
     private fun startForegroundWithNotification() {
@@ -107,9 +116,11 @@ class ScreenCaptureService : Service() {
         }
     }
 
+    @Synchronized
     private fun startVirtualDisplay() {
         val metrics = resources.displayMetrics
         val display = DisplayGeometry(metrics.widthPixels, metrics.heightPixels, metrics.density)
+        currentDisplay = display
         val (shotW, shotH) = Mapping.frameSize(display.widthPx, display.heightPx, maxEdge = 1280)
         val mapping = Mapping(shotW, shotH, display)
 
@@ -174,20 +185,39 @@ class ScreenCaptureService : Service() {
     }
 
     @Synchronized
-    private fun cleanupCapture(stopProjection: Boolean) {
+    private fun recreateVirtualDisplayIfNeeded() {
+        if (projection == null) return
+        val metrics = resources.displayMetrics
+        val nextDisplay = DisplayGeometry(metrics.widthPixels, metrics.heightPixels, metrics.density)
+        if (nextDisplay == currentDisplay) return
+        releaseDisplayResources()
+        gate.reset()
+        lastSentS = -1.0
+        startVirtualDisplay()
+    }
+
+    @Synchronized
+    private fun releaseDisplayResources() {
         virtualDisplay?.release()
         virtualDisplay = null
         imageReader?.close()
         imageReader = null
         projection?.let { proj ->
             runCatching { proj.unregisterCallback(projectionCallback) }
-            if (stopProjection) {
-                runCatching { proj.stop() }
-            }
         }
-        projection = null
         captureThread?.quitSafely()
         captureThread = null
+        currentDisplay = null
+    }
+
+    @Synchronized
+    private fun cleanupCapture(stopProjection: Boolean) {
+        val proj = projection
+        releaseDisplayResources()
+        if (stopProjection && proj != null) {
+            runCatching { proj.stop() }
+        }
+        projection = null
     }
 
     override fun onDestroy() {

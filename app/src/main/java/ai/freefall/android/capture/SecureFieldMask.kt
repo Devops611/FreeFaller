@@ -46,10 +46,28 @@ object SecureFieldMask {
         if (node.isPassword) {
             val screenRect = Rect()
             node.getBoundsInScreen(screenRect)
-            val tl = mapping.toShot(screenRect.left.toDouble(), screenRect.top.toDouble())
-            val br = mapping.toShot(screenRect.right.toDouble(), screenRect.bottom.toDouble())
-            if (tl != null && br != null) {
-                out.add(Rect(tl.first - 2, tl.second - 2, br.first + 2, br.second + 2))
+            val maxX = mapping.display.widthPx - 1
+            val maxY = mapping.display.heightPx - 1
+            if (!screenRect.isEmpty && maxX >= 0 && maxY >= 0 &&
+                screenRect.right > 0 && screenRect.bottom > 0 &&
+                screenRect.left <= maxX && screenRect.top <= maxY
+            ) {
+                val left = screenRect.left.coerceIn(0, maxX).toDouble()
+                val top = screenRect.top.coerceIn(0, maxY).toDouble()
+                val right = (screenRect.right - 1).coerceIn(0, maxX).toDouble()
+                val bottom = (screenRect.bottom - 1).coerceIn(0, maxY).toDouble()
+                val tl = mapping.toShot(left, top)
+                val br = mapping.toShot(right, bottom)
+                if (tl != null && br != null) {
+                    out.add(
+                        Rect(
+                            (tl.first - 2).coerceAtLeast(0),
+                            (tl.second - 2).coerceAtLeast(0),
+                            (br.first + 3).coerceAtMost(mapping.shotW),
+                            (br.second + 3).coerceAtMost(mapping.shotH)
+                        )
+                    )
+                }
             }
         }
         for (i in 0 until node.childCount) {

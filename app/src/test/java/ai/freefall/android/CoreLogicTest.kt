@@ -38,6 +38,13 @@ class CoreLogicTest {
         assertEquals(2, res.size)
         assertTrue((res[0] as ParseResult.Parsed).command is Command.ElPress)
         assertTrue((res[1] as ParseResult.Parsed).command is Command.Click)
+
+        val normParser = LineParser(width = 720, height = 1280, norm1000 = true)
+        val normRes = normParser.feed("click 900 1000\n")
+        assertEquals(1, normRes.size)
+        val click = (normRes[0] as ParseResult.Parsed).command as Command.Click
+        assertEquals(900, click.x)
+        assertEquals(1000, click.y)
     }
 
     @Test

@@ -2,6 +2,7 @@ package ai.freefall.android.control
 
 import android.graphics.Rect
 import android.view.accessibility.AccessibilityNodeInfo
+import kotlin.math.roundToInt
 
 data class ElementSnapshot(
     val id: Int,
@@ -25,11 +26,23 @@ class ElementTable(
 
     fun get(id: Int): ElementSnapshot? = entries[id]
 
-    fun toPromptLines(mapping: Mapping): List<String> = entries.values.map { e ->
+    fun toPromptLines(mapping: Mapping, norm1000: Boolean = false): List<String> = entries.values.map { e ->
         val topLeft = mapping.toShot(e.bounds.left.toDouble(), e.bounds.top.toDouble())
         val botRight = mapping.toShot(e.bounds.right.toDouble(), e.bounds.bottom.toDouble())
         val rectStr = if (topLeft != null && botRight != null) {
-            "[${topLeft.first},${topLeft.second},${botRight.first - topLeft.first},${botRight.second - topLeft.second}]"
+            val x = topLeft.first
+            val y = topLeft.second
+            val w = (botRight.first - topLeft.first).coerceAtLeast(0)
+            val h = (botRight.second - topLeft.second).coerceAtLeast(0)
+            if (norm1000) {
+                val nx = (x * 1000.0 / mapping.shotW.coerceAtLeast(1)).roundToInt()
+                val ny = (y * 1000.0 / mapping.shotH.coerceAtLeast(1)).roundToInt()
+                val nw = (w * 1000.0 / mapping.shotW.coerceAtLeast(1)).roundToInt()
+                val nh = (h * 1000.0 / mapping.shotH.coerceAtLeast(1)).roundToInt()
+                "[$nx,$ny,$nw,$nh]"
+            } else {
+                "[$x,$y,$w,$h]"
+            }
         } else "[0,0,0,0]"
         "#${e.id} ${e.role} \"${e.label.take(60)}\" $rectStr${if (!e.enabled) " (disabled)" else ""}"
     }
