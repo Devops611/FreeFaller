@@ -35,6 +35,7 @@ class ScreenCaptureService : Service() {
     private var virtualDisplay: VirtualDisplay? = null
     private var imageReader: ImageReader? = null
     private var captureThread: HandlerThread? = null
+    private var captureHandler: Handler? = null
     private val gate = FrameGate()
     private val seq = AtomicLong(0)
     private var lastSentS = -1.0
@@ -122,14 +123,37 @@ class ScreenCaptureService : Service() {
         val display = DisplayGeometry(metrics.widthPixels, metrics.heightPixels, metrics.density)
         currentDisplay = display
         val (shotW, shotH) = Mapping.frameSize(display.widthPx, display.heightPx, maxEdge = 1280)
-        val mapping = Mapping(shotW, shotH, display)
 
         val thread = HandlerThread("freefall.capture").apply { start() }
         captureThread = thread
         val handler = Handler(thread.looper)
+        captureHandler = handler
 
-        val reader = ImageReader.newInstance(shotW, shotH, PixelFormat.RGBA_8888, 2)
+        val reader = createImageReader(shotW, shotH, display, handler)
         imageReader = reader
+
+        projection?.registerCallback(projectionCallback, handler)
+
+        virtualDisplay = projection?.createVirtualDisplay(
+            "FreefallCapture",
+            shotW,
+            shotH,
+            metrics.densityDpi,
+            DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+            reader.surface,
+            null,
+            handler
+        )
+    }
+
+    private fun createImageReader(
+        shotW: Int,
+        shotH: Int,
+        display: DisplayGeometry,
+        handler: Handler
+    ): ImageReader {
+        val mapping = Mapping(shotW, shotH, display)
+        val reader = ImageReader.newInstance(shotW, shotH, PixelFormat.RGBA_8888, 2)
         reader.setOnImageAvailableListener({ r ->
             val image = r.acquireLatestImage() ?: return@setOnImageAvailableListener
             try {
@@ -169,55 +193,49 @@ class ScreenCaptureService : Service() {
                 image.close()
             }
         }, handler)
-
-        projection?.registerCallback(projectionCallback, handler)
-
-        virtualDisplay = projection?.createVirtualDisplay(
-            "FreefallCapture",
-            shotW,
-            shotH,
-            metrics.densityDpi,
-            DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
-            reader.surface,
-            null,
-            handler
-        )
+        return reader
     }
 
     @Synchronized
     private fun recreateVirtualDisplayIfNeeded() {
+        val vd = virtualDisplay ?: return
+        val handler = captureHandler ?: return
         if (projection == null) return
         val metrics = resources.displayMetrics
         val nextDisplay = DisplayGeometry(metrics.widthPixels, metrics.heightPixels, metrics.density)
         if (nextDisplay == currentDisplay) return
-        releaseDisplayResources()
+        currentDisplay = nextDisplay
+
+        val (shotW, shotH) = Mapping.frameSize(nextDisplay.widthPx, nextDisplay.heightPx, maxEdge = 1280)
+        val newReader = createImageReader(shotW, shotH, nextDisplay, handler)
+        val oldReader = imageReader
+        imageReader = newReader
+
         gate.reset()
         lastSentS = -1.0
-        startVirtualDisplay()
+
+        vd.resize(shotW, shotH, metrics.densityDpi)
+        vd.setSurface(newReader.surface)
+        oldReader?.close()
     }
 
     @Synchronized
-    private fun releaseDisplayResources() {
+    private fun cleanupCapture(stopProjection: Boolean) {
         virtualDisplay?.release()
         virtualDisplay = null
         imageReader?.close()
         imageReader = null
         projection?.let { proj ->
             runCatching { proj.unregisterCallback(projectionCallback) }
+            if (stopProjection) {
+                runCatching { proj.stop() }
+            }
         }
+        projection = null
+        captureHandler = null
         captureThread?.quitSafely()
         captureThread = null
         currentDisplay = null
-    }
-
-    @Synchronized
-    private fun cleanupCapture(stopProjection: Boolean) {
-        val proj = projection
-        releaseDisplayResources()
-        if (stopProjection && proj != null) {
-            runCatching { proj.stop() }
-        }
-        projection = null
     }
 
     override fun onDestroy() {
