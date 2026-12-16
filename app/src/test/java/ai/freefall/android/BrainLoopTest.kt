@@ -1,0 +1,271 @@
+package ai.freefall.android
+
+import ai.freefall.android.brain.BrainConfig
+import ai.freefall.android.brain.BrainLoop
+import ai.freefall.android.brain.Command
+import ai.freefall.android.brain.ExecutionMode
+import ai.freefall.android.brain.RunStatus
+import ai.freefall.android.brain.SessionClock
+import ai.freefall.android.brain.TelemetryLogger
+import ai.freefall.android.capture.FrameRing
+import ai.freefall.android.capture.ScreenFrame
+import ai.freefall.android.control.DisplayGeometry
+import ai.freefall.android.control.ExecResult
+import ai.freefall.android.providers.Decider
+import ai.freefall.android.providers.LlmProvider
+import ai.freefall.android.providers.LocalDecider
+import ai.freefall.android.safety.KillSwitch
+import ai.freefall.android.safety.SafetyGate
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+
+class BrainLoopTest {
+
+    @get:Rule
+    val tempFolder = TemporaryFolder()
+
+    private fun testFrame(seq: Long = 1L, changed: Boolean = true, timestampS: Double = 0.01): ScreenFrame =
+        ScreenFrame(
+            seq = seq,
+            jpeg = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xD9.toByte()),
+            width = 720,
+            height = 1280,
+            timestampS = timestampS,
+            display = DisplayGeometry(1080, 1920, 2f),
+            changed = changed
+        )
+
+    private class FakeProvider(
+        private val turns: List<List<String>>,
+        override val name: String = "fake:test"
+    ) : LlmProvider {
+        var callCount = 0
+            private set
+
+        override fun stream(
+            systemPrompt: String,
+            userContext: String,
+            frames: List<ScreenFrame>
+        ): Flow<String> {
+            val chunks = turns.getOrElse(callCount) { turns.last() }
+            callCount++
+            return flow {
+                for (chunk in chunks) {
+                    emit(chunk)
+                }
+            }
+        }
+    }
+
+    @Test
+    fun streamsPressAndDoneAndWritesTelemetry() = runTest {
+        val ring = FrameRing()
+        ring.push(testFrame())
+        val clock = SessionClock()
+        val runsDir = tempFolder.newFolder("runs")
+        val telemetry = TelemetryLogger(runsDir, clock, sessionId = "happy-test")
+
+        val provider = FakeProvider(
+            listOf(
+                listOf("press #1\n", "done \"tapped button\"\n")
+            )
+        )
+        val executed = mutableListOf<Command>()
+
+        val loop = BrainLoop(
+            provider = provider,
+            frameRing = ring,
+            decider = LocalDecider(),
+            safetyGate = SafetyGate(confirmationsEnabled = true),
+            clock = clock,
+            telemetry = telemetry,
+            config = BrainConfig(mode = ExecutionMode.BACKGROUND, maxTurns = 5),
+            executeCommand = { cmd, _, _ ->
+                executed.add(cmd)
+                ExecResult(ok = true, via = "test-exec")
+            }
+        )
+
+        val result = loop.run("Tap button 1")
+        telemetry.close()
+
+        assertEquals(RunStatus.DONE, result.status)
+        assertEquals("tapped button", result.summary)
+        assertEquals(1, result.turns)
+        assertEquals(2, result.commands)
+        assertEquals(1, executed.size)
+        assertTrue(executed[0] is Command.ElPress)
+        assertEquals(1, (executed[0] as Command.ElPress).id)
+
+        val logFile = telemetry.file
+        assertNotNull(logFile)
+        val lines = logFile!!.readLines()
+        assertTrue(lines.any { it.contains(""""type":"action"""") && it.contains(""""clocks_ms"""") })
+        assertTrue(lines.any { it.contains(""""observation"""") && it.contains(""""total"""") })
+        assertFalse(lines.any { it.contains("jpeg") })
+    }
+
+    @Test
+    fun repeatGuardAbortsOnThirdIdenticalTurn() = runTest {
+        val ring = FrameRing()
+        ring.push(testFrame(seq = 1L, changed = true))
+
+        val provider = FakeProvider(
+            listOf(
+                listOf("click 100 200\n"),
+                listOf("click 100 200\n"),
+                listOf("click 100 200\n")
+            )
+        )
+        val executed = mutableListOf<Command>()
+
+        val loop = BrainLoop(
+            provider = provider,
+            frameRing = ring,
+            decider = LocalDecider(),
+            config = BrainConfig(
+                mode = ExecutionMode.BACKGROUND,
+                maxTurns = 10,
+                earlyDoneThreshold = null
+            ),
+            executeCommand = { cmd, _, _ ->
+                executed.add(cmd)
+                ExecResult(ok = true, via = "test-tap")
+            }
+        )
+
+        val result = loop.run("Keep clicking")
+        assertEquals(RunStatus.STUCK, result.status)
+        assertEquals(2, executed.size)
+        assertTrue(result.error?.contains("skipped a third attempt") == true)
+    }
+
+    @Test
+    fun killSwitchAbortsLoopImmediately() = runTest {
+        val ring = FrameRing()
+        ring.push(testFrame())
+        val killSwitch = KillSwitch()
+        val executed = mutableListOf<Command>()
+
+        val provider = FakeProvider(
+            listOf(
+                listOf("click 50 50\n"),
+                listOf("click 60 60\n")
+            )
+        )
+
+        val loop = BrainLoop(
+            provider = provider,
+            frameRing = ring,
+            decider = LocalDecider(),
+            killSwitch = killSwitch,
+            config = BrainConfig(
+                mode = ExecutionMode.BACKGROUND,
+                maxTurns = 5,
+                earlyDoneThreshold = null
+            ),
+            executeCommand = { cmd, _, _ ->
+                executed.add(cmd)
+                killSwitch.trigger("User pressed Stop")
+                ExecResult(ok = true, via = "test-tap")
+            }
+        )
+
+        val result = loop.run("Tap twice")
+        assertEquals(RunStatus.STOPPED, result.status)
+        assertEquals("User pressed Stop", result.summary)
+        assertEquals(1, executed.size)
+        assertEquals(1, provider.callCount)
+    }
+
+    @Test
+    fun earlyDoneCancelsUnnecessarySecondTurn() = runTest {
+        val ring = FrameRing()
+        ring.push(testFrame(seq = 1L, changed = true))
+
+        val highConfidenceDecider = object : Decider {
+            override val name: String = "fake-confident"
+            override suspend fun stepDone(task: String, expectedEffect: String, frame: ScreenFrame?): Double = 0.95
+            override suspend fun needsReplan(task: String, planSoFar: String, frame: ScreenFrame?): Double = 0.0
+            override suspend fun risk(actionText: String, levels: Int): Double = 0.0
+        }
+
+        val executed = mutableListOf<Command>()
+        val slowSecondTurnProvider = object : LlmProvider {
+            override val name: String = "slow-second"
+            private var turn = 0
+            override fun stream(systemPrompt: String, userContext: String, frames: List<ScreenFrame>): Flow<String> {
+                turn++
+                return flow {
+                    if (turn == 1) {
+                        emit("click 10 20\n")
+                    } else {
+                        delay(500)
+                        emit("click 30 40\n")
+                    }
+                }
+            }
+        }
+
+        val loop = BrainLoop(
+            provider = slowSecondTurnProvider,
+            frameRing = ring,
+            decider = highConfidenceDecider,
+            config = BrainConfig(
+                mode = ExecutionMode.BACKGROUND,
+                maxTurns = 5,
+                earlyDoneThreshold = 0.85
+            ),
+            executeCommand = { cmd, _, _ ->
+                executed.add(cmd)
+                ExecResult(ok = true, via = "test-tap")
+            }
+        )
+
+        val result = loop.run("Tap once")
+        assertEquals(RunStatus.DONE, result.status)
+        assertEquals(1, result.turns)
+        assertEquals(1, executed.size)
+        assertEquals(0.95, result.verifiedP ?: 0.0, 0.001)
+    }
+
+    @Test
+    fun localDeciderRiskAndTelemetryRedaction() = runTest {
+        val decider = LocalDecider()
+        assertEquals(4.0, decider.risk("press Send", levels = 5), 0.001)
+        assertEquals(4.0, decider.risk("\u200BЅеnd", levels = 5), 0.001)
+        assertEquals(0.0, decider.risk("click Search", levels = 5), 0.001)
+        assertEquals(0.5, decider.stepDone("t", "e", null), 0.001)
+        assertEquals(0.1, decider.needsReplan("t", "p", null), 0.001)
+
+        val runsDir = tempFolder.newFolder("runs-redact")
+        val logger = TelemetryLogger(runsDir, SessionClock(), sessionId = "redact-test")
+        logger.logEvent(
+            "secret_check",
+            "key" to "sk-1234567890abcdef",
+            "bytes" to byteArrayOf(1, 2, 3, 4)
+        )
+        val timing = ai.freefall.android.brain.ActionTiming(
+            turn = 1,
+            index = 0,
+            command = "type #2 \"mySecretPass\""
+        )
+        logger.logActionTiming(timing, isPasswordField = true, ok = true, via = "ax-value")
+        logger.close()
+
+        val text = logger.file!!.readText()
+        assertFalse(text.contains("sk-1234567890abcdef"))
+        assertFalse(text.contains("mySecretPass"))
+        assertTrue(text.contains("[redacted]"))
+        assertTrue(text.contains("<omitted-bytes:4>"))
+    }
+}
