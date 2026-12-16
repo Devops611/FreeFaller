@@ -3,8 +3,8 @@ package ai.freefall.android.control
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
 import android.content.Intent
-import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
+import android.content.pm.ResolveInfo
 import android.graphics.Path
 import android.os.Build
 import android.os.Bundle
@@ -97,11 +97,11 @@ class ActionExecutor(
         val launchIntent = if (directIntent != null) {
             directIntent
         } else {
-            val apps = installedApplicationsCompat(pm)
-            val launchableCandidates = apps.mapNotNull { info ->
-                if (pm.getLaunchIntentForPackage(info.packageName) == null) return@mapNotNull null
-                val label = pm.getApplicationLabel(info)?.toString()?.trim().orEmpty()
-                info.packageName to label
+            val activities = queryLauncherActivitiesCompat(pm)
+            val launchableCandidates = activities.mapNotNull { ri ->
+                val pkg = ri.activityInfo?.packageName ?: return@mapNotNull null
+                val label = ri.loadLabel(pm).toString().trim()
+                pkg to label
             }
             val resolvedPkg = resolveLaunchablePackage(target, launchableCandidates)
                 ?: return ExecResult(false, "open", "app_not_found: $target")
@@ -119,12 +119,14 @@ class ActionExecutor(
     }
 
     @Suppress("DEPRECATION")
-    private fun installedApplicationsCompat(pm: PackageManager): List<ApplicationInfo> =
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            pm.getInstalledApplications(PackageManager.ApplicationInfoFlags.of(0L))
+    private fun queryLauncherActivitiesCompat(pm: PackageManager): List<ResolveInfo> {
+        val launcherIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            pm.queryIntentActivities(launcherIntent, PackageManager.ResolveInfoFlags.of(0L))
         } else {
-            pm.getInstalledApplications(0)
+            pm.queryIntentActivities(launcherIntent, 0)
         }
+    }
 
     private fun execTypeFocused(text: String): ExecResult {
         val root = service.rootInActiveWindow

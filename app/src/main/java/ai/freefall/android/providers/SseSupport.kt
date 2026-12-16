@@ -190,8 +190,13 @@ internal object SseSupport {
                     val code = response?.code
                     val host = runCatching { request.url.host }.getOrElse { "provider" }
                     val detail = extractErrorDetail(runCatching { response?.body?.string() }.getOrNull())
-                    val msg = if (code != null && code >= 400) {
-                        "HTTP $code from $host" + if (detail.isNotEmpty()) ": $detail" else ""
+                    val msg = if (code != null) {
+                        val base = "HTTP $code from $host"
+                        when {
+                            detail.isNotEmpty() -> "$base: $detail"
+                            !t?.message.isNullOrBlank() -> "$base: ${t?.message}"
+                            else -> base
+                        }
                     } else {
                         t?.message?.takeIf { it.isNotBlank() } ?: "SSE connection failed ($host)"
                     }
