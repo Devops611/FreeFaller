@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Freefall</string>
+    <string name="accessibility_service_label">Freefall Automation &amp; Privacy Guard</string>
+    <string name="accessibility_service_description">Reads on-screen #N elements, hides password fields before capture, and performs approved taps, swipes, and text input.</string>
+</resources>

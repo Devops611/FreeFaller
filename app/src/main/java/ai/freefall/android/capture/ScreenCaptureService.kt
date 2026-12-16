@@ -1,0 +1,152 @@
+package ai.freefall.android.capture
+
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.Service
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.graphics.Bitmap
+import android.graphics.PixelFormat
+import android.hardware.display.DisplayManager
+import android.hardware.display.VirtualDisplay
+import android.media.ImageReader
+import android.media.projection.MediaProjection
+import android.media.projection.MediaProjectionManager
+import android.os.Build
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.IBinder
+import ai.freefall.android.FreefallApp
+import ai.freefall.android.control.DisplayGeometry
+import ai.freefall.android.control.Mapping
+import java.io.ByteArrayOutputStream
+import java.util.concurrent.atomic.AtomicLong
+
+/**
+ * Foreground MediaProjection service (`Capture.swift`).
+ * Downscales to maxEdge=1280, runs FrameGate + SecureFieldMask, and pushes JPEGs into FrameRing.
+ */
+class ScreenCaptureService : Service() {
+    private var projection: MediaProjection? = null
+    private var virtualDisplay: VirtualDisplay? = null
+    private var imageReader: ImageReader? = null
+    private var captureThread: HandlerThread? = null
+    private val gate = FrameGate()
+    private val seq = AtomicLong(0)
+    private var lastSentS = -1.0
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        startForegroundWithNotification()
+        val resultCode = intent?.getIntExtra(EXTRA_RESULT_CODE, 0) ?: 0
+        val data = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            intent?.getParcelableExtra(EXTRA_RESULT_DATA, Intent::class.java)
+        } else {
+            @Suppress("DEPRECATION")
+            intent?.getParcelableExtra(EXTRA_RESULT_DATA)
+        }
+        if (data != null) {
+            val mgr = getSystemService(MediaProjectionManager::class.java)
+            projection = mgr.getMediaProjection(resultCode, data)
+            startVirtualDisplay()
+        }
+        return START_NOT_STICKY
+    }
+
+    private fun startForegroundWithNotification() {
+        val channelId = "freefall_capture"
+        val nm = getSystemService(NotificationManager::class.java)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            nm.createNotificationChannel(
+                NotificationChannel(channelId, "Freefall Screen Capture", NotificationManager.IMPORTANCE_LOW)
+            )
+        }
+        val notif = android.app.Notification.Builder(this, channelId)
+            .setContentTitle("Freefall is watching the screen")
+            .setSmallIcon(android.R.drawable.ic_menu_view)
+            .build()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            startForeground(1001, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
+        } else {
+            startForeground(1001, notif)
+        }
+    }
+
+    private fun startVirtualDisplay() {
+        val metrics = resources.displayMetrics
+        val display = DisplayGeometry(metrics.widthPixels, metrics.heightPixels, metrics.density)
+        val (shotW, shotH) = Mapping.frameSize(display.widthPx, display.heightPx, maxEdge = 1280)
+        val mapping = Mapping(shotW, shotH, display)
+
+        val thread = HandlerThread("freefall.capture").apply { start() }
+        captureThread = thread
+        val handler = Handler(thread.looper)
+
+        val reader = ImageReader.newInstance(shotW, shotH, PixelFormat.RGBA_8888, 2)
+        imageReader = reader
+        reader.setOnImageAvailableListener({ r ->
+            val image = r.acquireLatestImage() ?: return@setOnImageAvailableListener
+            try {
+                val plane = image.planes[0]
+                val buf = plane.buffer
+                val bytes = ByteArray(buf.remaining())
+                buf.get(bytes)
+                val grid = FrameGate.sampleRgba(bytes, shotW, shotH, plane.rowStride)
+                val app = application as FreefallApp
+                val now = app.clock.now()
+                val changedRect = gate.feed(grid, shotW, shotH)
+                if (changedRect == null && (now - lastSentS) < 1.0) return@setOnImageAvailableListener
+
+                val verdict = SecureFieldMask.check(mapping)
+                if (verdict !is SecureFieldMask.Verdict.Mask) return@setOnImageAvailableListener
+
+                val bmp = Bitmap.createBitmap(shotW, shotH, Bitmap.Config.ARGB_8888)
+                buf.rewind()
+                bmp.copyPixelsFromBuffer(buf)
+                val masked = SecureFieldMask.applyMask(bmp, verdict.rectsInFrame)
+                val baos = ByteArrayOutputStream()
+                masked.compress(Bitmap.CompressFormat.JPEG, 70, baos)
+                lastSentS = now
+                app.frameRing.push(
+                    ScreenFrame(
+                        seq = seq.incrementAndGet(),
+                        jpeg = baos.toByteArray(),
+                        width = shotW,
+                        height = shotH,
+                        timestampS = now,
+                        display = display,
+                        changed = changedRect != null,
+                        changedRect = changedRect
+                    )
+                )
+            } finally {
+                image.close()
+            }
+        }, handler)
+
+        virtualDisplay = projection?.createVirtualDisplay(
+            "FreefallCapture",
+            shotW,
+            shotH,
+            metrics.densityDpi,
+            DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+            reader.surface,
+            null,
+            handler
+        )
+    }
+
+    override fun onDestroy() {
+        virtualDisplay?.release()
+        imageReader?.close()
+        projection?.stop()
+        captureThread?.quitSafely()
+        super.onDestroy()
+    }
+
+    companion object {
+        const val EXTRA_RESULT_CODE = "result_code"
+        const val EXTRA_RESULT_DATA = "result_data"
+    }
+}

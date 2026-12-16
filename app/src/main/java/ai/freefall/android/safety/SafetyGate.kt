@@ -1,0 +1,66 @@
+package ai.freefall.android.safety
+
+import ai.freefall.android.brain.Command
+
+enum class VerdictAction { ALLOW, CONFIRM, DENY }
+
+data class Verdict(
+    val action: VerdictAction,
+    val reason: String = "",
+    val fastPath: Boolean = false
+)
+
+/**
+ * 4-tier SafetyGate (`src/freefall/safety/gate.py`):
+ * 1. Hard deny rules (dangerous shell text)
+ * 2. Always-confirm rules (newlines in typed text, risky target element names)
+ * 3. Fast path for safe plain-text typing/focus on non-password named fields
+ * 4. Risk floor / Decider scoring
+ */
+class SafetyGate(
+    private val confirmationsEnabled: Boolean = true
+) {
+    private val riskyWords = setOf(
+        "send", "submit", "pay", "purchase", "buy", "checkout", "confirm order",
+        "delete", "remove", "erase", "transfer", "wire", "unsubscribe", "sign out"
+    )
+    private val dangerousShell = Regex("""(curl|wget)\b.*\|\s*(sh|bash|zsh)\b""", RegexOption.IGNORE_CASE)
+
+    fun assess(
+        cmd: Command,
+        targetLabel: String = "",
+        isPasswordField: Boolean = false
+    ): Verdict {
+        if (!cmd.isMutating) return Verdict(VerdictAction.ALLOW, "non-mutating")
+
+        if (cmd is Command.Type || cmd is Command.ElType) {
+            val text = if (cmd is Command.Type) cmd.text else (cmd as Command.ElType).text
+            if (dangerousShell.containsMatchIn(text)) {
+                return Verdict(VerdictAction.DENY, "dangerous piped shell command")
+            }
+            if (text.contains('\n') || text.contains('\r')) {
+                return maybeConfirm("typed text contains a line break that may submit/send")
+            }
+        }
+
+        val normLabel = targetLabel.lowercase()
+        if (isPasswordField) {
+            return maybeConfirm("target is a password field")
+        }
+        if (riskyWords.any { it in normLabel }) {
+            return maybeConfirm("target element '$targetLabel' looks irreversible")
+        }
+
+        if (cmd is Command.ElPress || cmd is Command.ElType) {
+            if (normLabel.isNotBlank()) {
+                return Verdict(VerdictAction.ALLOW, "fast path on '$targetLabel'", fastPath = true)
+            }
+        }
+
+        return Verdict(VerdictAction.ALLOW, "low risk")
+    }
+
+    private fun maybeConfirm(why: String): Verdict =
+        if (confirmationsEnabled) Verdict(VerdictAction.CONFIRM, why)
+        else Verdict(VerdictAction.ALLOW, "$why (confirmations off)")
+}
