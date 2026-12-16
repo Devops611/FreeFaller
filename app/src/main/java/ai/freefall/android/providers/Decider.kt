@@ -51,7 +51,8 @@ class LocalDecider : Decider {
     override suspend fun risk(actionText: String, levels: Int): Double {
         val top = (levels - 1).coerceAtLeast(1)
         if (isRisky(actionText)) return top.toDouble()
-        if (MILD_RX.containsMatchIn(actionText)) return max(1, top / 2).toDouble()
+        val normalized = normalize(actionText).replace('_', ' ')
+        if (MILD_RX.containsMatchIn(normalized)) return max(1, top / 2).toDouble()
         return 0.0
     }
 

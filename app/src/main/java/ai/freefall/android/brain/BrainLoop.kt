@@ -22,6 +22,9 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import java.util.Collections
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 enum class RunStatus {
     DONE,
@@ -55,11 +58,11 @@ class BrainLoop(
     private val provider: LlmProvider,
     private val frameRing: FrameRing,
     private val decider: Decider? = LocalDecider(),
-    private val safetyGate: SafetyGate = SafetyGate(),
+    private val config: BrainConfig = BrainConfig(),
+    private val safetyGate: SafetyGate = SafetyGate(confirmationsEnabled = config.confirmations),
     private val killSwitch: KillSwitch = KillSwitch(),
     private val clock: SessionClock = SessionClock(),
     private val telemetry: TelemetryLogger? = null,
-    private val config: BrainConfig = BrainConfig(),
     private val executeCommand: suspend (Command, ElementTable?, Mapping?) -> ExecResult,
     private val confirmAction: suspend (Command, Verdict) -> Boolean = { _, _ -> false },
     private val elementTableProvider: () -> ElementTable? = { null },
@@ -81,21 +84,32 @@ class BrainLoop(
         val mutated: Boolean = false,
         val refused: Boolean = false,
         val doneSummary: String? = null,
+        val earlyDoneP: Double? = null,
         val askedText: String? = null,
         val stuckError: String? = null,
         val replanned: Boolean = false,
         val error: String? = null
     )
 
-    private val feedback = mutableListOf<String>()
-    private val history = mutableListOf<String>()
-    private val allTimings = mutableListOf<ActionTiming>()
-    private val confirmedActions = mutableListOf<String>()
+    private val feedback: MutableList<String> = Collections.synchronizedList(mutableListOf())
+    private val history: MutableList<String> = Collections.synchronizedList(mutableListOf())
+    private val allTimings: MutableList<ActionTiming> = Collections.synchronizedList(mutableListOf())
+    private val confirmedActions: MutableList<String> = Collections.synchronizedList(mutableListOf())
 
     private var prevActions: List<String> = emptyList()
     private var repeatStreak: Int = 0
 
+    private fun resetState() {
+        feedback.clear()
+        history.clear()
+        allTimings.clear()
+        confirmedActions.clear()
+        prevActions = emptyList()
+        repeatStreak = 0
+    }
+
     suspend fun run(task: String): RunResult {
+        resetState()
         val startT = clock.now()
         telemetry?.logEvent("run_start", "mode" to config.mode.name, "provider" to provider.name)
 
@@ -122,7 +136,7 @@ class BrainLoop(
                     summary = killSwitch.reason ?: "stopped",
                     turns = turn,
                     commands = totalCommands,
-                    timings = allTimings.toList()
+                    timings = snapshotTimings()
                 )
                 break
             }
@@ -131,7 +145,7 @@ class BrainLoop(
                     status = RunStatus.TIMEOUT,
                     turns = turn,
                     commands = totalCommands,
-                    timings = allTimings.toList()
+                    timings = snapshotTimings()
                 )
                 break
             }
@@ -173,17 +187,8 @@ class BrainLoop(
                         telemetry?.logEvent("early_done", "turn" to turn, "p" to p)
                         return@coroutineScope TurnOutcome(
                             doneSummary = "verified complete by step_done",
-                            replanned = false
-                        ).also {
-                            finalResult = RunResult(
-                                status = RunStatus.DONE,
-                                summary = "verified complete by step_done",
-                                turns = turn - 1,
-                                commands = totalCommands,
-                                timings = allTimings.toList(),
-                                verifiedP = p
-                            )
-                        }
+                            earlyDoneP = p
+                        )
                     }
                     holdGate?.complete(Unit)
                 }
@@ -191,8 +196,15 @@ class BrainLoop(
                 turnJob.await()
             }
 
-            if (finalResult.status == RunStatus.DONE && outcome.doneSummary == "verified complete by step_done" && outcome.commands == 0) {
-                // Early done short-circuited before the turn executed any commands.
+            if (outcome.earlyDoneP != null) {
+                finalResult = RunResult(
+                    status = RunStatus.DONE,
+                    summary = outcome.doneSummary ?: "verified complete by step_done",
+                    turns = turn - 1,
+                    commands = totalCommands,
+                    timings = snapshotTimings(),
+                    verifiedP = outcome.earlyDoneP
+                )
                 break
             }
 
@@ -206,7 +218,7 @@ class BrainLoop(
                     summary = killSwitch.reason ?: "stopped",
                     turns = turn,
                     commands = totalCommands,
-                    timings = allTimings.toList()
+                    timings = snapshotTimings()
                 )
                 break
             }
@@ -216,7 +228,7 @@ class BrainLoop(
                     status = RunStatus.ERROR,
                     turns = turn,
                     commands = totalCommands,
-                    timings = allTimings.toList(),
+                    timings = snapshotTimings(),
                     error = outcome.error
                 )
                 break
@@ -227,7 +239,7 @@ class BrainLoop(
                     status = RunStatus.STUCK,
                     turns = turn,
                     commands = totalCommands,
-                    timings = allTimings.toList(),
+                    timings = snapshotTimings(),
                     error = outcome.stuckError
                 )
                 break
@@ -241,7 +253,7 @@ class BrainLoop(
                         summary = outcome.doneSummary,
                         turns = turn,
                         commands = totalCommands,
-                        timings = allTimings.toList(),
+                        timings = snapshotTimings(),
                         verifiedP = verifiedP
                     )
                     break
@@ -251,7 +263,7 @@ class BrainLoop(
                         summary = outcome.doneSummary,
                         turns = turn,
                         commands = totalCommands,
-                        timings = allTimings.toList(),
+                        timings = snapshotTimings(),
                         verifiedP = verifiedP
                     )
                     break
@@ -266,7 +278,7 @@ class BrainLoop(
                     summary = outcome.askedText,
                     turns = turn,
                     commands = totalCommands,
-                    timings = allTimings.toList()
+                    timings = snapshotTimings()
                 )
                 break
             }
@@ -276,7 +288,7 @@ class BrainLoop(
                     status = RunStatus.MAX_TURNS,
                     turns = turn,
                     commands = totalCommands,
-                    timings = allTimings.toList()
+                    timings = snapshotTimings()
                 )
             }
         }
@@ -290,6 +302,9 @@ class BrainLoop(
         )
         return finalResult
     }
+
+    private fun snapshotTimings(): List<ActionTiming> =
+        synchronized(allTimings) { allTimings.toList() }
 
     private suspend fun verifyDone(task: String, summary: String): Double? {
         if (decider == null || config.mode == ExecutionMode.DRY_RUN || config.mode == ExecutionMode.GUIDE) {
@@ -312,6 +327,9 @@ class BrainLoop(
         val table = elementTableProvider()
         val mapping = Mapping(frame.width, frame.height, frame.display)
 
+        val feedbackSnapshot = synchronized(feedback) { feedback.toList() }
+        val historySnapshot = synchronized(history) { history.toList() }
+
         val systemPrompt = PromptBuilder.systemPrompt(
             mode = config.mode,
             hasElements = table != null && table.ids.isNotEmpty(),
@@ -322,8 +340,8 @@ class BrainLoop(
         val userContext = PromptBuilder.buildContext(
             task = task,
             elementsText = table?.toPromptLines(mapping)?.joinToString("\n"),
-            feedback = feedback,
-            history = history,
+            feedback = feedbackSnapshot,
+            history = historySnapshot,
             turn = turn,
             maxTurns = config.maxTurns,
             mode = config.mode,
@@ -353,17 +371,19 @@ class BrainLoop(
         var doneSummary: String? = null
         var lastSayText: String? = null
         var sawWait = false
-        var lastDispatchT: Double? = null
-        var replanned = false
         var streamError: String? = null
 
+        val lastDispatchT = AtomicReference<Double?>(null)
+        val replanned = AtomicBoolean(false)
         val turnActions = mutableListOf<String>()
+        val turnSafeActions = mutableListOf<String>()
         val repeatBlocked = mutableListOf<String>()
 
-        val streamJob: Job
+        var streamJob: Job? = null
+
         val killJob = launch {
             killSwitch.stoppedFlow.first { it }
-            channel.close()
+            streamJob?.cancel()
         }
 
         val replanJob = if (decider != null && config.mode != ExecutionMode.DRY_RUN && config.mode != ExecutionMode.GUIDE) {
@@ -371,11 +391,11 @@ class BrainLoop(
                 watchReplan(
                     task = task,
                     requestT = requestT,
-                    lastDispatchProvider = { lastDispatchT },
+                    lastDispatchProvider = { lastDispatchT.get() },
                     onReplan = {
-                        replanned = true
+                        replanned.set(true)
                         feedback.add("The screen changed unexpectedly; re-plan from the new screenshot.")
-                        channel.close()
+                        streamJob?.cancel()
                     }
                 )
             }
@@ -386,7 +406,7 @@ class BrainLoop(
         val dispatchJob = launch {
             holdGate?.await()
             for (queued in channel) {
-                if (killSwitch.stopped || replanned) break
+                if (killSwitch.stopped || replanned.get()) break
                 val cmd = queued.command
                 val timing = queued.timing
 
@@ -406,11 +426,16 @@ class BrainLoop(
                 }
                 val targetLabel = snap?.label.orEmpty()
                 val isPasswordField = snap?.isPassword ?: false
+                val safeCmd = TelemetryLogger.redactCommand(cmd, isPasswordField)
 
                 if (cmd.isMutating) {
                     val actionKey = cmd.raw.trim()
                     val idx = turnActions.size
                     turnActions.add(actionKey)
+                    turnSafeActions.add(
+                        if (cmd is Command.Type || cmd is Command.ElType) "type [redacted]"
+                        else TelemetryLogger.redactSecrets(actionKey)
+                    )
                     if (repeatStreak >= 1 && turnActions == prevActions.take(idx + 1)) {
                         val blockedLabel = if (cmd is Command.Type || cmd is Command.ElType) {
                             "type [redacted]"
@@ -429,7 +454,7 @@ class BrainLoop(
                     !verdict.fastPath &&
                     decider != null
                 ) {
-                    val riskScore = decider.risk(TelemetryLogger.redactCommand(cmd, isPasswordField))
+                    val riskScore = decider.risk(safeCmd)
                     if (riskScore >= 3.0 && config.confirmations) {
                         verdict = Verdict(VerdictAction.CONFIRM, "decider risk=$riskScore")
                     }
@@ -437,7 +462,6 @@ class BrainLoop(
 
                 when (verdict.action) {
                     VerdictAction.DENY -> {
-                        val safeCmd = TelemetryLogger.redactCommand(cmd, isPasswordField)
                         feedback.add("Refused $safeCmd: ${verdict.reason}")
                         refusedTurn = true
                         telemetry?.logEvent("safety_deny", "command" to safeCmd, "reason" to verdict.reason)
@@ -446,7 +470,6 @@ class BrainLoop(
                     VerdictAction.CONFIRM -> {
                         val approved = confirmAction(cmd, verdict)
                         if (!approved) {
-                            val safeCmd = TelemetryLogger.redactCommand(cmd, isPasswordField)
                             feedback.add("User declined $safeCmd: ${verdict.reason}")
                             refusedTurn = true
                             telemetry?.logEvent("confirm_declined", "command" to safeCmd, "reason" to verdict.reason)
@@ -456,8 +479,9 @@ class BrainLoop(
                     VerdictAction.ALLOW -> Unit
                 }
 
-                timing.dispatchedT = clock.now()
-                lastDispatchT = timing.dispatchedT
+                val dispatchedAt = clock.now()
+                timing.dispatchedT = dispatchedAt
+                lastDispatchT.set(dispatchedAt)
 
                 val execResult = when (cmd) {
                     is Command.Wait -> {
@@ -481,14 +505,15 @@ class BrainLoop(
                     else -> executeCommand(cmd, table, mapping)
                 }
 
-                timing.appResponseT = clock.now()
-                timing.feedbackT = clock.now()
-                allTimings.add(timing)
+                val doneAt = clock.now()
+                timing.appResponseT = doneAt
+                timing.feedbackT = doneAt
+                val safeTiming = timing.copy(command = safeCmd)
+                allTimings.add(safeTiming)
                 cmdCount++
 
-                val safeCmd = TelemetryLogger.redactCommand(cmd, isPasswordField)
                 telemetry?.logActionTiming(
-                    timing = timing,
+                    timing = safeTiming,
                     isPasswordField = isPasswordField,
                     ok = execResult.ok,
                     via = execResult.via,
@@ -514,7 +539,7 @@ class BrainLoop(
                 var lineStartT: Double? = null
                 var index = 0
                 provider.stream(systemPrompt, userContext, listOf(frame)).collect { chunk ->
-                    if (killSwitch.stopped || replanned) {
+                    if (killSwitch.stopped || replanned.get()) {
                         throw CancellationException("turn interrupted")
                     }
                     val now = clock.now()
@@ -524,6 +549,9 @@ class BrainLoop(
                     }
                     val results = parser.feed(chunk)
                     for (res in results) {
+                        if (killSwitch.stopped || replanned.get()) {
+                            throw CancellationException("turn interrupted")
+                        }
                         if (res is ParseResult.Parsed) {
                             val lineDoneT = clock.now()
                             val timing = ActionTiming(
@@ -543,22 +571,27 @@ class BrainLoop(
                         }
                     }
                 }
-                for (res in parser.finish()) {
-                    if (res is ParseResult.Parsed) {
-                        val lineDoneT = clock.now()
-                        val timing = ActionTiming(
-                            turn = turn,
-                            index = index++,
-                            command = TelemetryLogger.redactCommand(res.command),
-                            frameT = frame.timestampS,
-                            requestT = requestT,
-                            headersT = headersT ?: requestT,
-                            lineStartT = lineStartT ?: requestT,
-                            lineDoneT = lineDoneT
-                        )
-                        channel.send(QueuedCommand(res.command, timing))
-                    } else if (res is ParseResult.Rejected) {
-                        feedback.add("Invalid command '${res.raw}': ${res.reason}")
+                if (!killSwitch.stopped && !replanned.get()) {
+                    for (res in parser.finish()) {
+                        if (killSwitch.stopped || replanned.get()) {
+                            throw CancellationException("turn interrupted")
+                        }
+                        if (res is ParseResult.Parsed) {
+                            val lineDoneT = clock.now()
+                            val timing = ActionTiming(
+                                turn = turn,
+                                index = index++,
+                                command = TelemetryLogger.redactCommand(res.command),
+                                frameT = frame.timestampS,
+                                requestT = requestT,
+                                headersT = headersT ?: requestT,
+                                lineStartT = lineStartT ?: requestT,
+                                lineDoneT = lineDoneT
+                            )
+                            channel.send(QueuedCommand(res.command, timing))
+                        } else if (res is ParseResult.Rejected) {
+                            feedback.add("Invalid command '${res.raw}': ${res.reason}")
+                        }
                     }
                 }
             } catch (e: CancellationException) {
@@ -571,22 +604,16 @@ class BrainLoop(
             }
         }
 
-        val monitorJob = launch {
-            while (streamJob.isActive && !killSwitch.stopped && !replanned) {
-                delay(25L)
-            }
-            if ((killSwitch.stopped || replanned) && streamJob.isActive) {
-                streamJob.cancel()
-            }
+        if (killSwitch.stopped || replanned.get()) {
+            streamJob?.cancel()
         }
 
-        streamJob.join()
-        monitorJob.cancelAndJoin()
+        streamJob?.join()
         dispatchJob.join()
         replanJob?.cancelAndJoin()
         killJob.cancelAndJoin()
 
-        val stuckError = afterRepeat(changes0, turnActions, repeatBlocked)
+        val stuckError = afterRepeat(changes0, turnActions, turnSafeActions, repeatBlocked)
         val askedOnly = lastSayText != null && !turnMutated && doneSummary == null && !sawWait
 
         TurnOutcome(
@@ -596,7 +623,7 @@ class BrainLoop(
             doneSummary = doneSummary,
             askedText = if (askedOnly) lastSayText else null,
             stuckError = stuckError,
-            replanned = replanned,
+            replanned = replanned.get(),
             error = streamError
         )
     }
@@ -620,7 +647,9 @@ class BrainLoop(
                 val area = rect[2].toDouble() * rect[3].toDouble()
                 if (area < replanMinArea * f.width * f.height) continue
             }
-            val plan = confirmedActions.takeLast(6).joinToString("; ").ifEmpty { task }
+            val plan = synchronized(confirmedActions) {
+                confirmedActions.takeLast(6).joinToString("; ")
+            }.ifEmpty { task }
             val p = decider?.needsReplan(task, plan, f) ?: 0.0
             if (p >= 0.6) {
                 telemetry?.logEvent("needs_replan", "frame_seq" to f.seq, "p" to p)
@@ -633,6 +662,7 @@ class BrainLoop(
     private fun afterRepeat(
         changes0: Long,
         acts: List<String>,
+        safeActs: List<String>,
         repeatBlocked: List<String>
     ): String? {
         if (acts.isEmpty()) return null
@@ -648,7 +678,7 @@ class BrainLoop(
         }
         if (repeatStreak == 1) {
             feedback.add(
-                "You wrote exactly the same actions as last turn: ${acts.joinToString("; ")}. " +
+                "You wrote exactly the same actions as last turn: ${safeActs.joinToString("; ")}. " +
                     "They did not finish the task. Do something different, or say what is blocking you. " +
                     "The same actions again will be skipped."
             )

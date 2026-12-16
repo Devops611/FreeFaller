@@ -268,4 +268,99 @@ class BrainLoopTest {
         assertTrue(text.contains("[redacted]"))
         assertTrue(text.contains("<omitted-bytes:4>"))
     }
+
+    @Test
+    fun replanWatchInterruptsTurnWithoutClosedSendChannelError() = runTest {
+        val clock = SessionClock()
+        val ring = FrameRing()
+        ring.push(testFrame(seq = 1L, changed = true, timestampS = 0.0))
+
+        val replanDecider = object : Decider {
+            override val name: String = "replan-test"
+            override suspend fun stepDone(task: String, expectedEffect: String, frame: ScreenFrame?): Double = 0.9
+            override suspend fun needsReplan(task: String, planSoFar: String, frame: ScreenFrame?): Double = 0.85
+            override suspend fun risk(actionText: String, levels: Int): Double = 0.0
+        }
+
+        val provider = object : LlmProvider {
+            override val name: String = "replan-stream"
+            private var turn = 0
+            override fun stream(systemPrompt: String, userContext: String, frames: List<ScreenFrame>): Flow<String> {
+                turn++
+                return flow {
+                    if (turn == 1) {
+                        emit("wait 20\n")
+                        delay(50)
+                        ring.push(
+                            ScreenFrame(
+                                seq = 2L,
+                                jpeg = byteArrayOf(1, 2, 3),
+                                width = 720,
+                                height = 1280,
+                                timestampS = clock.now() + 1.0,
+                                display = DisplayGeometry(1080, 1920, 2f),
+                                changed = true,
+                                changedRect = intArrayOf(0, 0, 720, 1280)
+                            )
+                        )
+                        delay(500)
+                        emit("click 100 100\n")
+                    } else {
+                        emit("done \"replanned ok\"\n")
+                    }
+                }
+            }
+        }
+
+        val loop = BrainLoop(
+            provider = provider,
+            frameRing = ring,
+            decider = replanDecider,
+            clock = clock,
+            config = BrainConfig(
+                mode = ExecutionMode.BACKGROUND,
+                maxTurns = 4,
+                earlyDoneThreshold = null
+            ),
+            replanPollMs = 10L,
+            executeCommand = { _, _, _ -> ExecResult(ok = true, via = "test") }
+        )
+
+        val result = loop.run("Complete task after unexpected dialog")
+        assertEquals(RunStatus.DONE, result.status)
+        assertEquals("replanned ok", result.summary)
+        assertEquals(2, result.turns)
+    }
+
+    @Test
+    fun runResultTimingsRedactsSecretsAndPasswordCommands() = runTest {
+        val ring = FrameRing()
+        ring.push(testFrame())
+
+        val provider = FakeProvider(
+            listOf(
+                listOf("type \"sk-secretkey12345\"\n", "done \"typed\"\n")
+            )
+        )
+
+        val loop = BrainLoop(
+            provider = provider,
+            frameRing = ring,
+            decider = LocalDecider(),
+            config = BrainConfig(mode = ExecutionMode.BACKGROUND, maxTurns = 3),
+            executeCommand = { _, _, _ -> ExecResult(ok = true, via = "test") }
+        )
+
+        val result = loop.run("Enter token")
+        assertEquals(RunStatus.DONE, result.status)
+        assertTrue(result.timings.isNotEmpty())
+        assertFalse(result.timings.any { it.command.contains("sk-secretkey12345") })
+        assertTrue(result.timings.any { it.command.contains("[redacted]") })
+
+        val redactedElType = TelemetryLogger.redactCommand(
+            Command.ElType("type #2 \"mySecretPass\"", 2, "mySecretPass"),
+            isPasswordField = true
+        )
+        assertEquals("type #2 [redacted]", redactedElType)
+    }
 }
