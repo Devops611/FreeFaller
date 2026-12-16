@@ -4,6 +4,21 @@ This file instructs AI coding agents on how to take `/root/Freefall_Phone_Source
 
 ---
 
+## 0. Required Reading & Specifications
+
+Read the four design documents under `docs/` before modifying any package:
+
+- **[Product Requirements (`docs/PRD.md`)](docs/PRD.md):** Vision, personas, `FR-1..FR-8` (execution modes `DRY_RUN` / `BACKGROUND` / `DRIVE` / `GUIDE`, `#N` accessibility vs. pixel coordinates, `InstantCommands`, streaming planner, 4-tier `SafetyGate`, fail-closed `SecureFieldMask`, `KillSwitch`, `VoiceController` PTT/TTS), and non-goals.
+- **[Technical Requirements (`docs/TRD.md`)](docs/TRD.md):** Pinned SDK/toolchain versions (`minSdk = 26`, `targetSdk = 35`, Kotlin `2.1.0`, AGP `8.7.3`, OkHttp `4.12.0`, `kotlinx-serialization-json 1.7.3`), latency SLAs (`FrameGate` 256×160 luma grid, `maxEdge = 1280`, 6-clock JSONL telemetry), security (`EncryptedSharedPreferences` AES256-GCM, `<<<UNTRUSTED DATA>>>` fencing), and lifecycle (`MediaProjection.Callback`, rotation, `ACTION_SCREEN_OFF`).
+- **[Architecture (`docs/ARCHITECTURE.md`)](docs/ARCHITECTURE.md):** Mermaid component diagram, package-by-package contracts across `ai.freefall.android.*`, and the **pure-Kotlin (JVM-testable) vs. Android-framework boundary**.
+- **[System Design (`docs/SYSTEM_DESIGN.md`)](docs/SYSTEM_DESIGN.md):** End-to-end turn sequence diagram, `Mapping.toGlobal()` / `Mapping.toShot()` / `Mapping.frameSize()` math, `KillSwitch` / `SafetyGate` / `ElementTable` state machines, and core data schemas (`ScreenFrame`, `ElementSnapshot`, `Command` AST, 6-clock JSONL records).
+
+### Concise Architecture & Contract Summary
+- **Pure-Kotlin Core (zero `android.*` imports, JVM-testable):** `brain/` (`BrainConfig`, `ExecutionMode`, `Command`, `LineParser`, `InstantCommands`, `SessionClock`, `ActionTiming`, planned `PromptBuilder`/`BrainLoop`/`TelemetryLogger`), `capture/FrameGate`, `capture/FrameRing`, `control/Mapping` (`DisplayGeometry`), `providers/LlmProvider` (and planned SSE clients/`Decider`), and `safety/` (`SafetyGate`, `KillSwitch`).
+- **Android-Framework Adapters:** `FreefallApp`, `capture/ScreenCaptureService`, `capture/SecureFieldMask`, `control/FreefallAccessibilityService`, `control/ElementTable`, `control/ActionExecutor`, `overlay/OverlayController`, `voice/VoiceController`, `ui/MainActivity`, and planned `storage/KeyStore`.
+
+---
+
 ## 1. Architectural Invariants (DO NOT VIOLATE)
 
 1. **Fail-Closed Privacy (`SecureFieldMask`):**
