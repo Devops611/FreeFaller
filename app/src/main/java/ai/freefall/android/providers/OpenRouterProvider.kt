@@ -91,9 +91,6 @@ class OpenRouterProvider(
         put("stream", true)
         put("max_tokens", maxTokens)
         put("temperature", 0.2)
-        putJsonObject("stream_options") { put("include_usage", true) }
-        putJsonObject("reasoning") { put("enabled", false) }
-        putJsonObject("usage") { put("include", true) }
     }
 
     internal fun parseSseEvent(data: String, sink: SseSupport.SseSink) {

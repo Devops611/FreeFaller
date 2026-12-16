@@ -1,8 +1,11 @@
 package ai.freefall.android.ui
 
+import android.Manifest
 import android.app.Activity
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.media.projection.MediaProjectionManager
+import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import androidx.activity.ComponentActivity
@@ -13,30 +16,48 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import ai.freefall.android.FreefallApp
 import ai.freefall.android.brain.BrainConfig
 import ai.freefall.android.brain.BrainLoop
@@ -44,21 +65,29 @@ import ai.freefall.android.brain.ExecutionMode
 import ai.freefall.android.brain.InstantCommands
 import ai.freefall.android.brain.LineParser
 import ai.freefall.android.brain.ParseResult
+import ai.freefall.android.brain.RunStatus
 import ai.freefall.android.brain.TelemetryLogger
 import ai.freefall.android.capture.ScreenCaptureService
 import ai.freefall.android.control.ActionExecutor
 import ai.freefall.android.control.ExecResult
 import ai.freefall.android.control.FreefallAccessibilityService
 import ai.freefall.android.control.Mapping
+import ai.freefall.android.providers.AnthropicProvider
+import ai.freefall.android.providers.GeminiProvider
 import ai.freefall.android.providers.LocalDecider
+import ai.freefall.android.providers.OpenAiResponsesProvider
+import ai.freefall.android.providers.OpenRouterProvider
 import ai.freefall.android.safety.SafetyGate
 import ai.freefall.android.safety.VerdictAction
 import ai.freefall.android.storage.KeyStore
 import ai.freefall.android.storage.ProviderKind
+import ai.freefall.android.voice.VoiceController
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import java.io.File
 
 class MainActivity : ComponentActivity() {
@@ -66,34 +95,53 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         setContent {
             MaterialTheme {
-                FreefallHomeScreen(application as FreefallApp)
+                Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+                    FreefallHomeScreen(application as FreefallApp)
+                }
             }
         }
     }
 }
+
+private enum class StatusTone { NEUTRAL, SUCCESS, ERROR, RUNNING }
 
 @Composable
 fun FreefallHomeScreen(app: FreefallApp) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val keyStore = remember(context) { KeyStore(context) }
+    val voice = remember(context) { VoiceController(context).apply { initTts() } }
+
+    DisposableEffect(voice) {
+        onDispose { voice.release() }
+    }
 
     var selectedProvider by remember { mutableStateOf(keyStore.getSelectedProvider()) }
     var hasKey by remember { mutableStateOf(keyStore.hasApiKey(selectedProvider)) }
     var currentModel by remember { mutableStateOf(keyStore.getModel(selectedProvider)) }
+    var currentBaseUrl by remember { mutableStateOf(keyStore.getBaseUrl(selectedProvider).orEmpty()) }
     var showKeyDialog by remember { mutableStateOf(false) }
 
     var taskText by remember { mutableStateOf("") }
     var mode by remember { mutableStateOf(ExecutionMode.BACKGROUND) }
-    var statusText by remember { mutableStateOf("Ready") }
+    var statusText by remember { mutableStateOf("Enable Accessibility & Screen Capture, then enter a task.") }
+    var statusTone by remember { mutableStateOf(StatusTone.NEUTRAL) }
     var runningJob by remember { mutableStateOf<Job?>(null) }
+    var listeningVoice by remember { mutableStateOf(false) }
+    var captureRequested by remember { mutableStateOf(false) }
+
     val stopped by app.killSwitch.stoppedFlow.collectAsState()
+    val axConnected = FreefallAccessibilityService.instance != null
+    val hasFrame = app.frameRing.newest() != null
+    val captureActive = captureRequested || hasFrame
 
     LaunchedEffect(stopped) {
         if (stopped) {
             runningJob?.cancel()
             runningJob = null
             statusText = app.killSwitch.reason ?: "Stopped"
+            statusTone = StatusTone.ERROR
+            captureRequested = false
         }
     }
 
@@ -106,11 +154,42 @@ fun FreefallHomeScreen(app: FreefallApp) {
                 putExtra(ScreenCaptureService.EXTRA_RESULT_CODE, res.resultCode)
                 putExtra(ScreenCaptureService.EXTRA_RESULT_DATA, res.data)
             }
-            context.startForegroundService(svcIntent)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                context.startForegroundService(svcIntent)
+            } else {
+                context.startService(svcIntent)
+            }
             FreefallAccessibilityService.instance?.overlay?.show()
-            statusText = "Screen capture started"
+            captureRequested = true
+            statusText = "Screen capture started. Ready for tasks!"
+            statusTone = StatusTone.SUCCESS
         } else {
-            statusText = "Screen capture permission denied"
+            statusText = "Screen capture permission was denied."
+            statusTone = StatusTone.ERROR
+        }
+    }
+
+    val audioPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            listeningVoice = true
+            voice.startListening(
+                onResult = { spoken ->
+                    listeningVoice = false
+                    taskText = spoken
+                    statusText = "Heard: \"$spoken\""
+                    statusTone = StatusTone.NEUTRAL
+                },
+                onError = { code ->
+                    listeningVoice = false
+                    statusText = "Voice input error ($code)"
+                    statusTone = StatusTone.ERROR
+                }
+            )
+        } else {
+            statusText = "Microphone permission needed for voice input."
+            statusTone = StatusTone.ERROR
         }
     }
 
@@ -118,284 +197,564 @@ fun FreefallHomeScreen(app: FreefallApp) {
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(20.dp),
+            .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Text("Freefall Android", style = MaterialTheme.typography.headlineMedium)
-        Text(
-            "Status: $statusText | KillSwitch: ${if (stopped) "STOPPED" else "ARMED"} | Mode: $mode",
-            style = MaterialTheme.typography.bodyMedium
-        )
-
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(onClick = {
-                context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-            }) {
-                Text("1. Accessibility")
-            }
-            Button(onClick = {
-                val mgr = context.getSystemService(MediaProjectionManager::class.java)
-                projectionLauncher.launch(mgr.createScreenCaptureIntent())
-            }) {
-                Text("2. Start Capture")
-            }
-        }
-
-        Text("Provider", style = MaterialTheme.typography.titleSmall)
-        Row(
-            modifier = Modifier.horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            ProviderKind.entries.forEach { kind ->
-                FilterChip(
-                    selected = selectedProvider == kind,
-                    onClick = {
-                        selectedProvider = kind
-                        keyStore.setSelectedProvider(kind)
-                        hasKey = keyStore.hasApiKey(kind)
-                        currentModel = keyStore.getModel(kind)
-                    },
-                    label = { Text(kind.displayName) }
-                )
-            }
-        }
-
+        // Header
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(
-                "${selectedProvider.displayName}: $currentModel (${if (hasKey) "Key saved" else "No key"})",
-                style = MaterialTheme.typography.bodySmall,
-                modifier = Modifier.weight(1f)
-            )
-            OutlinedButton(onClick = { showKeyDialog = true }) {
-                Text(if (hasKey) "Update Key" else "Set API Key")
+            Column {
+                Text("Freefall", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+                Text("On-Device Visual AI Assistant", style = MaterialTheme.typography.bodySmall)
             }
-        }
-
-        Text("Mode", style = MaterialTheme.typography.titleSmall)
-        Row(
-            modifier = Modifier.horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            ExecutionMode.entries.forEach { m ->
-                FilterChip(
-                    selected = mode == m,
-                    onClick = { mode = m },
-                    label = { Text(m.name) }
-                )
-            }
-        }
-
-        OutlinedTextField(
-            value = taskText,
-            onValueChange = { taskText = it },
-            label = { Text("Task or instant command") },
-            modifier = Modifier.fillMaxWidth()
-        )
-
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(
-                enabled = runningJob == null && taskText.isNotBlank(),
-                onClick = {
-                    val trimmedTask = taskText.trim()
-                    val axService = FreefallAccessibilityService.instance
-                    if (axService == null && mode != ExecutionMode.DRY_RUN) {
-                        statusText = "Enable Accessibility Service first"
-                        return@Button
-                    }
-
-                    val frame = app.frameRing.newest()
-                    val instantLines = InstantCommands.match(
-                        trimmedTask,
-                        frame?.width ?: 1080,
-                        frame?.height ?: 2400
-                    )
-
-                    if (instantLines != null) {
-                        if (axService == null) {
-                            statusText = "Instant match (dry-run): ${instantLines.joinToString("; ")}"
-                            return@Button
-                        }
-                        runningJob = scope.launch {
-                            try {
-                                app.killSwitch.reset()
-                                val executor = ActionExecutor(axService, mode)
-                                val gate = SafetyGate(confirmationsEnabled = true)
-                                val parser = LineParser(frame?.width ?: 1080, frame?.height ?: 2400)
-                                val mapping = frame?.let { Mapping(it.width, it.height, it.display) }
-                                val results = instantLines.flatMap { parser.feed("$it\n") } + parser.finish()
-                                val outcomes = mutableListOf<String>()
-                                for (res in results) {
-                                    if (res !is ParseResult.Parsed) continue
-                                    val verdict = gate.assess(res.command)
-                                    val approved = when (verdict.action) {
-                                        VerdictAction.ALLOW -> true
-                                        VerdictAction.DENY -> false
-                                        VerdictAction.CONFIRM ->
-                                            axService.overlay?.confirm(
-                                                TelemetryLogger.redactCommand(res.command),
-                                                verdict.reason
-                                            ) ?: false
-                                    }
-                                    if (!approved) {
-                                        outcomes.add("declined: ${TelemetryLogger.redactCommand(res.command)}")
-                                        continue
-                                    }
-                                    val exec = executor.execute(res.command, null, mapping)
-                                    outcomes.add(if (exec.ok) "ok (${exec.via})" else "err: ${exec.error}")
-                                }
-                                statusText = "Instant: ${outcomes.joinToString("; ")}"
-                            } finally {
-                                runningJob = null
-                            }
-                        }
-                        return@Button
-                    }
-
-                    val llmProvider = keyStore.createProvider(selectedProvider)
-                    if (llmProvider == null) {
-                        statusText = "Set an API key for ${selectedProvider.displayName} first"
-                        return@Button
-                    }
-
-                    app.killSwitch.reset()
-                    axService?.overlay?.show()
-                    statusText = "Running ${selectedProvider.displayName} ($mode)..."
-
-                    runningJob = scope.launch {
-                        val runsDir = File(context.filesDir, "runs")
-                        val telemetry = TelemetryLogger(runsDir, app.clock)
-                        try {
-                            val executor = axService?.let { ActionExecutor(it, mode) }
-                            val overlay = axService?.overlay
-                            val loop = BrainLoop(
-                                provider = llmProvider,
-                                frameRing = app.frameRing,
-                                decider = LocalDecider(),
-                                config = BrainConfig(mode = mode),
-                                safetyGate = SafetyGate(confirmationsEnabled = true),
-                                killSwitch = app.killSwitch,
-                                clock = app.clock,
-                                telemetry = telemetry,
-                                executeCommand = { cmd, table, mapping ->
-                                    executor?.execute(cmd, table, mapping)
-                                        ?: ExecResult(false, "none", "AccessibilityService not connected")
-                                },
-                                confirmAction = { cmd, verdict ->
-                                    val isPasswordField = verdict.reason.contains("password", ignoreCase = true)
-                                    val summary = TelemetryLogger.redactCommand(cmd, isPasswordField = isPasswordField)
-                                    overlay?.confirm(summary, verdict.reason) ?: false
-                                },
-                                elementTableProvider = { axService?.currentElementTable() },
-                                onSay = { msg ->
-                                    scope.launch(Dispatchers.Main.immediate) {
-                                        statusText = "Say: $msg"
-                                    }
-                                },
-                                onPoint = { pt ->
-                                    val latest = app.frameRing.newest()
-                                    if (latest != null && overlay != null) {
-                                        val mapping = Mapping(latest.width, latest.height, latest.display)
-                                        val (gx, gy) = mapping.toGlobal(pt.x.toDouble(), pt.y.toDouble())
-                                        overlay.showPoint(gx, gy, pt.label)
-                                    }
-                                },
-                                norm1000 = selectedProvider == ProviderKind.GEMINI
-                            )
-                            val result = withContext(Dispatchers.Default) { loop.run(trimmedTask) }
-                            statusText = buildString {
-                                append("${result.status} (${result.turns}t, ${result.commands}c)")
-                                if (result.summary.isNotBlank()) append(": ${result.summary}")
-                                if (result.error != null) append(" [${result.error}]")
-                            }
-                        } finally {
-                            telemetry.close()
-                            runningJob = null
-                        }
-                    }
-                },
-                modifier = Modifier.weight(1f)
-            ) {
-                Text(if (runningJob == null) "Run Task" else "Running...")
-            }
-
-            if (runningJob != null) {
-                OutlinedButton(onClick = { app.killSwitch.trigger("User stopped") }) {
-                    Text("Stop")
+            if (captureActive || runningJob != null) {
+                Button(
+                    onClick = {
+                        app.killSwitch.trigger("Stopped from app")
+                        FreefallAccessibilityService.instance?.overlay?.hide()
+                        context.stopService(Intent(context, ScreenCaptureService::class.java))
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                ) {
+                    Text("STOP")
                 }
             }
         }
+
+        // Status Card
+        val cardColors = when (statusTone) {
+            StatusTone.SUCCESS -> CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)
+            StatusTone.ERROR -> CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer)
+            StatusTone.RUNNING -> CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)
+            StatusTone.NEUTRAL -> CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
+        }
+        Card(modifier = Modifier.fillMaxWidth(), colors = cardColors) {
+            Row(
+                modifier = Modifier.padding(14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                if (statusTone == StatusTone.RUNNING) {
+                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                }
+                Text(statusText, style = MaterialTheme.typography.bodyMedium)
+            }
+        }
+
+        // Setup Checklist Card
+        ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("1. Setup & Permissions", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+
+                SetupRow(
+                    title = "Accessibility Service",
+                    subtitle = if (axConnected) "Connected (reads #N elements & taps)" else "Required to read UI & tap",
+                    ok = axConnected,
+                    actionLabel = if (axConnected) "Settings" else "Enable",
+                    onAction = { context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
+                )
+
+                HorizontalDivider()
+
+                SetupRow(
+                    title = "Screen Capture",
+                    subtitle = if (captureActive) "Active (STOP pill visible)" else "Required for AI to see screen",
+                    ok = captureActive,
+                    actionLabel = if (captureActive) "Restart" else "Start",
+                    onAction = {
+                        val mgr = context.getSystemService(MediaProjectionManager::class.java)
+                        projectionLauncher.launch(mgr.createScreenCaptureIntent())
+                    }
+                )
+            }
+        }
+
+        // AI Provider Card
+        ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("2. AI Provider", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                    OutlinedButton(onClick = { showKeyDialog = true }) {
+                        Text(if (hasKey) "Configure & Test" else "Add API Key")
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    ProviderKind.entries.forEach { kind ->
+                        FilterChip(
+                            selected = selectedProvider == kind,
+                            onClick = {
+                                selectedProvider = kind
+                                keyStore.setSelectedProvider(kind)
+                                hasKey = keyStore.hasApiKey(kind)
+                                currentModel = keyStore.getModel(kind)
+                                currentBaseUrl = keyStore.getBaseUrl(kind).orEmpty()
+                            },
+                            label = { Text(kind.displayName) }
+                        )
+                    }
+                }
+
+                Text(
+                    text = "${selectedProvider.displayName} • $currentModel • " +
+                        if (hasKey) "Key saved ✅" else "No API key ⚠️ (tap Add API Key)",
+                    style = MaterialTheme.typography.bodySmall
+                )
+            }
+        }
+
+        // Mode Card
+        ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("3. Control Mode", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    ExecutionMode.entries.forEach { m ->
+                        FilterChip(
+                            selected = mode == m,
+                            onClick = { mode = m },
+                            label = { Text(modeLabel(m)) }
+                        )
+                    }
+                }
+                Text(modeDescription(mode), style = MaterialTheme.typography.bodySmall)
+            }
+        }
+
+        // Task Runner Card
+        ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("4. Run a Task", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+
+                OutlinedTextField(
+                    value = taskText,
+                    onValueChange = { taskText = it },
+                    label = { Text("What should Freefall do?") },
+                    placeholder = { Text("e.g. Open Settings or Turn on Wi-Fi") },
+                    modifier = Modifier.fillMaxWidth(),
+                    maxLines = 3
+                )
+
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    listOf("Open Settings", "Scroll down", "Go home").forEach { sample ->
+                        AssistChip(
+                            onClick = { taskText = sample },
+                            label = { Text(sample) }
+                        )
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        enabled = runningJob == null && !listeningVoice,
+                        onClick = {
+                            val granted = ContextCompat.checkSelfPermission(
+                                context,
+                                Manifest.permission.RECORD_AUDIO
+                            ) == PackageManager.PERMISSION_GRANTED
+                            if (granted) {
+                                listeningVoice = true
+                                voice.startListening(
+                                    onResult = { spoken ->
+                                        listeningVoice = false
+                                        taskText = spoken
+                                        statusText = "Heard: \"$spoken\""
+                                        statusTone = StatusTone.NEUTRAL
+                                    },
+                                    onError = { code ->
+                                        listeningVoice = false
+                                        statusText = "Voice error ($code)"
+                                        statusTone = StatusTone.ERROR
+                                    }
+                                )
+                            } else {
+                                audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                            }
+                        }
+                    ) {
+                        Text(if (listeningVoice) "Listening..." else "Voice")
+                    }
+
+                    Button(
+                        enabled = runningJob == null && taskText.isNotBlank(),
+                        onClick = {
+                            val trimmedTask = taskText.trim()
+                            val axService = FreefallAccessibilityService.instance
+                            if (axService == null && mode != ExecutionMode.DRY_RUN) {
+                                statusText = "Enable Accessibility Service first (Step 1)."
+                                statusTone = StatusTone.ERROR
+                                return@Button
+                            }
+
+                            val frame = app.frameRing.newest()
+                            val instantLines = InstantCommands.match(
+                                trimmedTask,
+                                frame?.width ?: 1080,
+                                frame?.height ?: 2400
+                            )
+
+                            if (instantLines != null) {
+                                if (axService == null) {
+                                    statusText = "Instant (dry-run): ${instantLines.joinToString("; ")}"
+                                    statusTone = StatusTone.SUCCESS
+                                    return@Button
+                                }
+                                runningJob = scope.launch {
+                                    try {
+                                        app.killSwitch.reset()
+                                        statusText = "Running instant command..."
+                                        statusTone = StatusTone.RUNNING
+                                        val executor = ActionExecutor(axService, mode)
+                                        val gate = SafetyGate(confirmationsEnabled = true)
+                                        val parser = LineParser(frame?.width ?: 1080, frame?.height ?: 2400)
+                                        val mapping = frame?.let { Mapping(it.width, it.height, it.display) }
+                                        val results = instantLines.flatMap { parser.feed("$it\n") } + parser.finish()
+                                        val outcomes = mutableListOf<String>()
+                                        for (res in results) {
+                                            if (res !is ParseResult.Parsed) continue
+                                            val verdict = gate.assess(res.command)
+                                            val approved = when (verdict.action) {
+                                                VerdictAction.ALLOW -> true
+                                                VerdictAction.DENY -> false
+                                                VerdictAction.CONFIRM ->
+                                                    axService.overlay?.confirm(
+                                                        TelemetryLogger.redactCommand(res.command),
+                                                        verdict.reason
+                                                    ) ?: false
+                                            }
+                                            if (!approved) {
+                                                outcomes.add("declined: ${TelemetryLogger.redactCommand(res.command)}")
+                                                continue
+                                            }
+                                            val exec = executor.execute(res.command, null, mapping)
+                                            outcomes.add(if (exec.ok) exec.via else "${exec.via}: ${exec.error}")
+                                        }
+                                        statusText = "Done: ${outcomes.joinToString("; ")}"
+                                        statusTone = StatusTone.SUCCESS
+                                    } finally {
+                                        runningJob = null
+                                    }
+                                }
+                                return@Button
+                            }
+
+                            val llmProvider = keyStore.createProvider(selectedProvider)
+                            if (llmProvider == null) {
+                                statusText = "Add an API key for ${selectedProvider.displayName} first (Step 2)."
+                                statusTone = StatusTone.ERROR
+                                showKeyDialog = true
+                                return@Button
+                            }
+
+                            if (app.frameRing.newest() == null && !captureActive) {
+                                statusText = "Start Screen Capture first (Step 1) so the AI can see your screen."
+                                statusTone = StatusTone.ERROR
+                                return@Button
+                            }
+
+                            app.killSwitch.reset()
+                            axService?.overlay?.show()
+                            statusText = "Running with ${selectedProvider.displayName} ($currentModel)..."
+                            statusTone = StatusTone.RUNNING
+
+                            runningJob = scope.launch {
+                                val runsDir = File(context.filesDir, "runs")
+                                val telemetry = TelemetryLogger(runsDir, app.clock)
+                                try {
+                                    val executor = axService?.let { ActionExecutor(it, mode) }
+                                    val overlay = axService?.overlay
+                                    val loop = BrainLoop(
+                                        provider = llmProvider,
+                                        frameRing = app.frameRing,
+                                        decider = LocalDecider(),
+                                        config = BrainConfig(mode = mode),
+                                        safetyGate = SafetyGate(confirmationsEnabled = true),
+                                        killSwitch = app.killSwitch,
+                                        clock = app.clock,
+                                        telemetry = telemetry,
+                                        executeCommand = { cmd, table, mapping ->
+                                            executor?.execute(cmd, table, mapping)
+                                                ?: ExecResult(false, "none", "AccessibilityService not connected")
+                                        },
+                                        confirmAction = { cmd, verdict ->
+                                            val isPasswordField = verdict.reason.contains("password", ignoreCase = true)
+                                            val summary = TelemetryLogger.redactCommand(cmd, isPasswordField = isPasswordField)
+                                            overlay?.confirm(summary, verdict.reason) ?: false
+                                        },
+                                        elementTableProvider = { axService?.currentElementTable() },
+                                        onSay = { msg ->
+                                            voice.speak(msg)
+                                            scope.launch(Dispatchers.Main.immediate) {
+                                                statusText = "Say: $msg"
+                                            }
+                                        },
+                                        onPoint = { pt ->
+                                            val latest = app.frameRing.newest()
+                                            if (latest != null && overlay != null) {
+                                                val mapping = Mapping(latest.width, latest.height, latest.display)
+                                                val (gx, gy) = mapping.toGlobal(pt.x.toDouble(), pt.y.toDouble())
+                                                overlay.showPoint(gx, gy, pt.label)
+                                            }
+                                        },
+                                        norm1000 = selectedProvider == ProviderKind.GEMINI
+                                    )
+                                    val result = withContext(Dispatchers.Default) { loop.run(trimmedTask) }
+                                    statusTone = if (result.status == RunStatus.DONE) StatusTone.SUCCESS else StatusTone.ERROR
+                                    statusText = buildString {
+                                        append("${result.status} (${result.turns} turns, ${result.commands} cmds)")
+                                        if (result.summary.isNotBlank()) append(": ${result.summary}")
+                                        if (result.error != null) append("\nError: ${result.error}")
+                                    }
+                                } finally {
+                                    telemetry.close()
+                                    runningJob = null
+                                }
+                            }
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text(if (runningJob == null) "Run Task" else "Running...")
+                    }
+                }
+            }
+        }
+        Spacer(modifier = Modifier.height(16.dp))
     }
 
     if (showKeyDialog) {
         ProviderKeyDialog(
             provider = selectedProvider,
             hasExistingKey = hasKey,
+            storedKey = keyStore.getApiKey(selectedProvider),
             initialModel = currentModel,
+            initialBaseUrl = currentBaseUrl,
             onDismiss = { showKeyDialog = false },
-            onSave = { newKey, newModel ->
+            onSave = { newKey, newModel, newBaseUrl ->
                 if (newKey.isNotBlank()) {
                     keyStore.setApiKey(selectedProvider, newKey)
                 }
                 keyStore.setModel(selectedProvider, newModel)
+                keyStore.setBaseUrl(selectedProvider, newBaseUrl)
                 hasKey = keyStore.hasApiKey(selectedProvider)
                 currentModel = keyStore.getModel(selectedProvider)
+                currentBaseUrl = keyStore.getBaseUrl(selectedProvider).orEmpty()
                 showKeyDialog = false
-                statusText = "${selectedProvider.displayName} settings updated"
+                statusText = "${selectedProvider.displayName} saved ($currentModel)"
+                statusTone = StatusTone.SUCCESS
             },
             onClearKey = {
                 keyStore.setApiKey(selectedProvider, null)
                 hasKey = keyStore.hasApiKey(selectedProvider)
                 showKeyDialog = false
                 statusText = "${selectedProvider.displayName} API key cleared"
+                statusTone = StatusTone.NEUTRAL
             }
         )
     }
 }
 
 @Composable
+private fun SetupRow(
+    title: String,
+    subtitle: String,
+    ok: Boolean,
+    actionLabel: String,
+    onAction: () -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text("${if (ok) "✅" else "⚠️"} $title", fontWeight = FontWeight.Medium)
+            Text(subtitle, style = MaterialTheme.typography.bodySmall)
+        }
+        Spacer(modifier = Modifier.width(8.dp))
+        OutlinedButton(onClick = onAction) {
+            Text(actionLabel)
+        }
+    }
+}
+
+private fun modeLabel(mode: ExecutionMode): String = when (mode) {
+    ExecutionMode.BACKGROUND -> "Background"
+    ExecutionMode.DRIVE -> "Drive"
+    ExecutionMode.GUIDE -> "Guide"
+    ExecutionMode.DRY_RUN -> "Dry Run"
+}
+
+private fun modeDescription(mode: ExecutionMode): String = when (mode) {
+    ExecutionMode.BACKGROUND -> "Acts via Accessibility (#N elements) first, falls back to gestures."
+    ExecutionMode.DRIVE -> "Uses real touch gestures (tap/swipe) on screen coordinates."
+    ExecutionMode.GUIDE -> "Visual guidance only — points and explains without tapping."
+    ExecutionMode.DRY_RUN -> "Plans commands without touching your screen."
+}
+
+private fun modelPresets(provider: ProviderKind): List<String> = when (provider) {
+    ProviderKind.OPENAI -> listOf("gpt-4.1", "gpt-4.1-mini", "gpt-4o")
+    ProviderKind.GEMINI -> listOf("gemini-2.5-flash", "gemini-2.5-pro")
+    ProviderKind.ANTHROPIC -> listOf("claude-sonnet-4-20250514", "claude-3-7-sonnet-20250219")
+    ProviderKind.OPENROUTER -> listOf("google/gemini-2.5-flash", "openai/gpt-4o-mini", "anthropic/claude-sonnet-4")
+}
+
+@Composable
 private fun ProviderKeyDialog(
     provider: ProviderKind,
     hasExistingKey: Boolean,
+    storedKey: String?,
     initialModel: String,
+    initialBaseUrl: String,
     onDismiss: () -> Unit,
-    onSave: (apiKey: String, model: String) -> Unit,
+    onSave: (apiKey: String, model: String, baseUrl: String) -> Unit,
     onClearKey: () -> Unit
 ) {
+    val scope = rememberCoroutineScope()
     var apiKeyInput by remember { mutableStateOf("") }
+    var showKey by remember { mutableStateOf(false) }
     var modelInput by remember { mutableStateOf(initialModel) }
+    var baseUrlInput by remember { mutableStateOf(initialBaseUrl) }
+    var testing by remember { mutableStateOf(false) }
+    var testResult by remember { mutableStateOf<String?>(null) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("${provider.displayName} Settings") },
+        title = { Text("${provider.displayName} API Setup") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 OutlinedTextField(
                     value = apiKeyInput,
                     onValueChange = { apiKeyInput = it },
                     label = {
                         Text(
-                            if (hasExistingKey) "New API Key (blank = keep existing)"
-                            else "API Key"
+                            if (hasExistingKey) "API Key (leave blank to keep saved)"
+                            else "Paste ${provider.displayName} API Key"
                         )
                     },
-                    visualTransformation = PasswordVisualTransformation(),
+                    visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
+                    trailingIcon = {
+                        TextButton(onClick = { showKey = !showKey }) {
+                            Text(if (showKey) "Hide" else "Show")
+                        }
+                    },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
+
                 OutlinedTextField(
                     value = modelInput,
                     onValueChange = { modelInput = it },
-                    label = { Text("Model (default: ${provider.defaultModel})") },
+                    label = { Text("Model") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
+
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    modelPresets(provider).forEach { preset ->
+                        AssistChip(
+                            onClick = { modelInput = preset },
+                            label = { Text(preset) }
+                        )
+                    }
+                }
+
+                OutlinedTextField(
+                    value = baseUrlInput,
+                    onValueChange = { baseUrlInput = it },
+                    label = { Text("Base URL (optional)") },
+                    placeholder = { Text("Leave blank for official ${provider.displayName} URL") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                OutlinedButton(
+                    enabled = !testing,
+                    onClick = {
+                        val effectiveKey = apiKeyInput.trim().ifEmpty { storedKey?.trim().orEmpty() }
+                        if (effectiveKey.isEmpty()) {
+                            testResult = "❌ Enter an API key first."
+                            return@OutlinedButton
+                        }
+                        val effectiveModel = modelInput.trim().ifEmpty { provider.defaultModel }
+                        val effectiveUrl = baseUrlInput.trim().trimEnd('/')
+                        testing = true
+                        testResult = "Testing connection..."
+                        scope.launch {
+                            val msg = withContext(Dispatchers.IO) {
+                                runCatching {
+                                    val p = when (provider) {
+                                        ProviderKind.OPENAI -> OpenAiResponsesProvider(
+                                            apiKey = effectiveKey,
+                                            model = effectiveModel,
+                                            baseUrl = effectiveUrl.ifEmpty { OpenAiResponsesProvider.DEFAULT_BASE_URL }
+                                        )
+                                        ProviderKind.ANTHROPIC -> AnthropicProvider(
+                                            apiKey = effectiveKey,
+                                            model = effectiveModel,
+                                            baseUrl = effectiveUrl.ifEmpty { AnthropicProvider.DEFAULT_BASE_URL }
+                                        )
+                                        ProviderKind.GEMINI -> GeminiProvider(
+                                            apiKey = effectiveKey,
+                                            model = effectiveModel,
+                                            baseUrl = effectiveUrl.ifEmpty { GeminiProvider.DEFAULT_BASE_URL }
+                                        )
+                                        ProviderKind.OPENROUTER -> OpenRouterProvider(
+                                            apiKey = effectiveKey,
+                                            model = effectiveModel,
+                                            baseUrl = effectiveUrl.ifEmpty { OpenRouterProvider.DEFAULT_BASE_URL }
+                                        )
+                                    }
+                                    val reply = StringBuilder()
+                                    withTimeout(15_000L) {
+                                        p.stream("Reply with OK.", "ping", emptyList()).take(3).collect {
+                                            reply.append(it)
+                                        }
+                                    }
+                                    "✅ Connected! Reply: ${reply.toString().trim().ifEmpty { "(stream ok)" }}"
+                                }.getOrElse { e ->
+                                    "❌ ${e.message ?: e::class.java.simpleName}"
+                                }
+                            }
+                            testing = false
+                            testResult = msg
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(if (testing) "Testing..." else "Test Connection")
+                }
+
+                testResult?.let {
+                    Text(it, style = MaterialTheme.typography.bodySmall)
+                }
             }
         },
         confirmButton = {
-            TextButton(onClick = { onSave(apiKeyInput, modelInput) }) {
+            Button(onClick = { onSave(apiKeyInput, modelInput, baseUrlInput) }) {
                 Text("Save")
             }
         },
@@ -403,7 +762,7 @@ private fun ProviderKeyDialog(
             Row {
                 if (hasExistingKey) {
                     TextButton(onClick = onClearKey) {
-                        Text("Clear Key")
+                        Text("Clear")
                     }
                 }
                 TextButton(onClick = onDismiss) {

@@ -41,15 +41,35 @@ interface KeyStorage {
     fun getModel(provider: ProviderKind): String
     fun setModel(provider: ProviderKind, model: String?)
 
+    fun getBaseUrl(provider: ProviderKind): String? = null
+    fun setBaseUrl(provider: ProviderKind, baseUrl: String?) {}
+
     fun createProvider(provider: ProviderKind = getSelectedProvider()): LlmProvider? {
         val key = getApiKey(provider)?.trim().orEmpty()
         if (key.isEmpty()) return null
         val model = getModel(provider)
+        val baseUrl = getBaseUrl(provider)?.trim()?.takeIf { it.isNotEmpty() }
         return when (provider) {
-            ProviderKind.OPENAI -> OpenAiResponsesProvider(apiKey = key, model = model)
-            ProviderKind.ANTHROPIC -> AnthropicProvider(apiKey = key, model = model)
-            ProviderKind.GEMINI -> GeminiProvider(apiKey = key, model = model)
-            ProviderKind.OPENROUTER -> OpenRouterProvider(apiKey = key, model = model)
+            ProviderKind.OPENAI -> OpenAiResponsesProvider(
+                apiKey = key,
+                model = model,
+                baseUrl = baseUrl ?: OpenAiResponsesProvider.DEFAULT_BASE_URL
+            )
+            ProviderKind.ANTHROPIC -> AnthropicProvider(
+                apiKey = key,
+                model = model,
+                baseUrl = baseUrl ?: AnthropicProvider.DEFAULT_BASE_URL
+            )
+            ProviderKind.GEMINI -> GeminiProvider(
+                apiKey = key,
+                model = model,
+                baseUrl = baseUrl ?: GeminiProvider.DEFAULT_BASE_URL
+            )
+            ProviderKind.OPENROUTER -> OpenRouterProvider(
+                apiKey = key,
+                model = model,
+                baseUrl = baseUrl ?: OpenRouterProvider.DEFAULT_BASE_URL
+            )
         }
     }
 }
@@ -105,6 +125,17 @@ class KeyStore(context: Context) : KeyStorage {
         }.apply()
     }
 
+    override fun getBaseUrl(provider: ProviderKind): String? =
+        prefs.getString(baseUrlPref(provider), null)?.trim()?.takeIf { it.isNotEmpty() }
+
+    override fun setBaseUrl(provider: ProviderKind, baseUrl: String?) {
+        val trimmed = baseUrl?.trim()?.trimEnd('/')
+        prefs.edit().apply {
+            if (trimmed.isNullOrEmpty()) remove(baseUrlPref(provider))
+            else putString(baseUrlPref(provider), trimmed)
+        }.apply()
+    }
+
     override fun toString(): String {
         val configured = ProviderKind.entries.filter(::hasApiKey).joinToString(",") { it.id }
         return "KeyStore(selected=${getSelectedProvider().id}, configured=[$configured])"
@@ -116,6 +147,7 @@ class KeyStore(context: Context) : KeyStorage {
 
         private fun apiKeyPref(provider: ProviderKind): String = "api_key_${provider.id}"
         private fun modelPref(provider: ProviderKind): String = "model_${provider.id}"
+        private fun baseUrlPref(provider: ProviderKind): String = "base_url_${provider.id}"
     }
 }
 
