@@ -38,23 +38,37 @@ class OverlayController(
     private val overlayScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     private var pillView: LinearLayout? = null
+    private var pillStatusView: TextView? = null
     private var confirmView: LinearLayout? = null
     private var pointView: LinearLayout? = null
     private var pendingConfirm: CompletableDeferred<Boolean>? = null
     private var hidePointRunnable: Runnable? = null
 
-    fun show() {
+    fun show(initialStatus: String = "Watching") {
         runOnMain {
-            if (pillView != null) return@runOnMain
+            if (pillView != null) {
+                pillStatusView?.text = initialStatus
+                return@runOnMain
+            }
             val container = LinearLayout(service).apply {
                 orientation = LinearLayout.HORIZONTAL
-                setBackgroundColor(Color.argb(215, 24, 24, 28))
-                setPadding(24, 12, 24, 12)
+                gravity = Gravity.CENTER_VERTICAL
+                setBackgroundColor(Color.argb(225, 20, 22, 28))
+                setPadding(22, 10, 14, 10)
+            }
+            val statusTv = TextView(service).apply {
+                text = initialStatus
+                setTextColor(Color.rgb(130, 230, 175))
+                textSize = 12f
+                maxLines = 1
+                setPadding(0, 0, 18, 0)
             }
             val stopBtn = Button(service).apply {
-                text = "STOP Freefall"
+                text = "STOP"
                 setTextColor(Color.WHITE)
                 setBackgroundColor(Color.rgb(200, 40, 40))
+                textSize = 12f
+                setPadding(20, 6, 20, 6)
                 setOnClickListener {
                     killSwitch.trigger("Overlay Stop button")
                     hide()
@@ -64,7 +78,9 @@ class OverlayController(
                     Toast.makeText(service, "Freefall stopped", Toast.LENGTH_SHORT).show()
                 }
             }
+            container.addView(statusTv)
             container.addView(stopBtn)
+            pillStatusView = statusTv
 
             val params = WindowManager.LayoutParams(
                 WindowManager.LayoutParams.WRAP_CONTENT,
@@ -80,6 +96,16 @@ class OverlayController(
             runCatching {
                 wm.addView(container, params)
                 pillView = container
+            }
+        }
+    }
+
+    fun updateStatus(status: String) {
+        runOnMain {
+            if (pillView == null) {
+                show(status)
+            } else {
+                pillStatusView?.text = status.take(42)
             }
         }
     }
@@ -233,6 +259,7 @@ class OverlayController(
             hidePointLocked()
             pillView?.let { runCatching { wm.removeView(it) } }
             pillView = null
+            pillStatusView = null
         }
     }
 

@@ -69,6 +69,8 @@ class BrainLoop(
     private val elementTableProvider: () -> ElementTable? = { null },
     private val onSay: ((String) -> Unit)? = null,
     private val onPoint: ((Command.Point) -> Unit)? = null,
+    private val onStep: ((turn: Int, text: String) -> Unit)? = null,
+    private val onActionExecuted: ((Command, ExecResult, ElementTable?, Mapping?) -> Unit)? = null,
     private val norm1000: Boolean = false,
     private val firstFrameTimeoutMs: Long = 5000L,
     private val replanPollMs: Long = 100L,
@@ -323,6 +325,7 @@ class BrainLoop(
         fallbackFrame: ScreenFrame,
         holdGate: CompletableDeferred<Unit>?
     ): TurnOutcome = coroutineScope {
+        onStep?.invoke(turn, "Thinking...")
         val frame = frameRing.newest() ?: fallbackFrame
         val changes0 = frameRing.changes
         val table = elementTableProvider()
@@ -514,6 +517,9 @@ class BrainLoop(
                 val safeTiming = timing.copy(command = safeCmd)
                 allTimings.add(safeTiming)
                 cmdCount++
+
+                onStep?.invoke(turn, "$safeCmd -> ${execResult.via}")
+                onActionExecuted?.invoke(cmd, execResult, table, mapping)
 
                 telemetry?.logActionTiming(
                     timing = safeTiming,

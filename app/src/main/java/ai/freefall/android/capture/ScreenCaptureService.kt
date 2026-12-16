@@ -122,7 +122,7 @@ class ScreenCaptureService : Service() {
         val metrics = resources.displayMetrics
         val display = DisplayGeometry(metrics.widthPixels, metrics.heightPixels, metrics.density)
         currentDisplay = display
-        val (shotW, shotH) = Mapping.frameSize(display.widthPx, display.heightPx, maxEdge = 1280)
+        val (shotW, shotH) = Mapping.frameSize(display.widthPx, display.heightPx, maxEdge = 1024)
 
         val thread = HandlerThread("freefall.capture").apply { start() }
         captureThread = thread
@@ -175,7 +175,7 @@ class ScreenCaptureService : Service() {
                 bmp.copyPixelsFromBuffer(buf)
                 val masked = SecureFieldMask.applyMask(bmp, verdict.rectsInFrame)
                 val baos = ByteArrayOutputStream()
-                masked.compress(Bitmap.CompressFormat.JPEG, 70, baos)
+                masked.compress(Bitmap.CompressFormat.JPEG, 60, baos)
                 lastSentS = now
                 app.frameRing.push(
                     ScreenFrame(
@@ -206,7 +206,7 @@ class ScreenCaptureService : Service() {
         if (nextDisplay == currentDisplay) return
         currentDisplay = nextDisplay
 
-        val (shotW, shotH) = Mapping.frameSize(nextDisplay.widthPx, nextDisplay.heightPx, maxEdge = 1280)
+        val (shotW, shotH) = Mapping.frameSize(nextDisplay.widthPx, nextDisplay.heightPx, maxEdge = 1024)
         val newReader = createImageReader(shotW, shotH, nextDisplay, handler)
         val oldReader = imageReader
         imageReader = newReader

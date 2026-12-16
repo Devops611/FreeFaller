@@ -46,6 +46,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -129,6 +130,7 @@ fun FreefallHomeScreen(app: FreefallApp) {
     var runningJob by remember { mutableStateOf<Job?>(null) }
     var listeningVoice by remember { mutableStateOf(false) }
     var captureRequested by remember { mutableStateOf(false) }
+    val liveLogs = remember { mutableStateListOf<String>() }
 
     val stopped by app.killSwitch.stoppedFlow.collectAsState()
     val axConnected = FreefallAccessibilityService.instance != null
@@ -471,7 +473,8 @@ fun FreefallHomeScreen(app: FreefallApp) {
                             }
 
                             app.killSwitch.reset()
-                            axService?.overlay?.show()
+                            liveLogs.clear()
+                            axService?.overlay?.show("T1 • Starting...")
                             statusText = "Running with ${selectedProvider.displayName} ($currentModel)..."
                             statusTone = StatusTone.RUNNING
 
@@ -504,6 +507,8 @@ fun FreefallHomeScreen(app: FreefallApp) {
                                             voice.speak(msg)
                                             scope.launch(Dispatchers.Main.immediate) {
                                                 statusText = "Say: $msg"
+                                                overlay?.updateStatus("💬 $msg")
+                                                liveLogs.add("💬 $msg")
                                             }
                                         },
                                         onPoint = { pt ->
@@ -514,10 +519,35 @@ fun FreefallHomeScreen(app: FreefallApp) {
                                                 overlay.showPoint(gx, gy, pt.label)
                                             }
                                         },
+                                        onStep = { turn, text ->
+                                            val line = "T$turn • $text"
+                                            overlay?.updateStatus(line)
+                                            scope.launch(Dispatchers.Main.immediate) {
+                                                statusText = line
+                                                liveLogs.add(line)
+                                                if (liveLogs.size > 40) liveLogs.removeAt(0)
+                                            }
+                                        },
+                                        onActionExecuted = { cmd, exec, table, mapping ->
+                                            if (exec.ok && overlay != null && mode != ExecutionMode.DRY_RUN) {
+                                                when (cmd) {
+                                                    is ai.freefall.android.brain.Command.ElPress -> {
+                                                        val b = table?.get(cmd.id)?.bounds
+                                                        if (b != null) overlay.showPoint(b.centerX().toFloat(), b.centerY().toFloat(), "Tap #${cmd.id}", durationMs = 900L)
+                                                    }
+                                                    is ai.freefall.android.brain.Command.Click -> if (mapping != null) {
+                                                        val (gx, gy) = mapping.toGlobal(cmd.x.toDouble(), cmd.y.toDouble())
+                                                        overlay.showPoint(gx, gy, "Tap", durationMs = 900L)
+                                                    }
+                                                    else -> {}
+                                                }
+                                            }
+                                        },
                                         norm1000 = selectedProvider == ProviderKind.GEMINI
                                     )
                                     val result = withContext(Dispatchers.Default) { loop.run(trimmedTask) }
                                     statusTone = if (result.status == RunStatus.DONE) StatusTone.SUCCESS else StatusTone.ERROR
+                                    overlay?.updateStatus(if (result.status == RunStatus.DONE) "Done ✅" else result.status.name)
                                     statusText = buildString {
                                         append("${result.status} (${result.turns} turns, ${result.commands} cmds)")
                                         if (result.summary.isNotBlank()) append(": ${result.summary}")
@@ -532,6 +562,16 @@ fun FreefallHomeScreen(app: FreefallApp) {
                         modifier = Modifier.weight(1f)
                     ) {
                         Text(if (runningJob == null) "Run Task" else "Running...")
+                    }
+                }
+            }
+        }
+        if (liveLogs.isNotEmpty()) {
+            ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("Live Agent Feed", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                    liveLogs.takeLast(12).forEach { entry ->
+                        Text(entry, style = MaterialTheme.typography.bodySmall)
                     }
                 }
             }
