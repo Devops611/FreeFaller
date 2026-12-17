@@ -1,14 +1,18 @@
 package ai.freefall.android.overlay
 
+import android.animation.ValueAnimator
 import android.accessibilityservice.AccessibilityService
 import android.content.Context
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.PixelFormat
+import android.graphics.drawable.GradientDrawable
 import android.os.Handler
 import android.os.Looper
 import android.view.Gravity
+import android.view.View
 import android.view.WindowManager
+import android.view.animation.DecelerateInterpolator
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -24,6 +28,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.math.sin
 
 /**
  * Floating `TYPE_ACCESSIBILITY_OVERLAY` Stop/Status pill, interactive Confirm/Deny card,
@@ -38,37 +43,62 @@ class OverlayController(
     private val overlayScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     private var pillView: LinearLayout? = null
+    private var eyeView: AnimatedEyeView? = null
     private var pillStatusView: TextView? = null
     private var confirmView: LinearLayout? = null
     private var pointView: LinearLayout? = null
+    private var cursorView: FloatingCursorView? = null
+    private var cursorParams: WindowManager.LayoutParams? = null
+    private var cursorAnimator: ValueAnimator? = null
+    private var hideCursorRunnable: Runnable? = null
+    private var lastCursorX: Float = 420f
+    private var lastCursorY: Float = 900f
     private var pendingConfirm: CompletableDeferred<Boolean>? = null
     private var hidePointRunnable: Runnable? = null
 
-    fun show(initialStatus: String = "Watching") {
+    fun show(initialStatus: String = "") {
         runOnMain {
             if (pillView != null) {
-                pillStatusView?.text = initialStatus
+                applyPillStatusLocked(initialStatus)
                 return@runOnMain
+            }
+            val density = service.resources.displayMetrics.density
+            val pillBg = GradientDrawable().apply {
+                setColor(Color.argb(232, 18, 22, 34))
+                cornerRadius = 24f * density
+                setStroke((1.2f * density).toInt().coerceAtLeast(1), Color.argb(140, 0, 229, 255))
             }
             val container = LinearLayout(service).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                setBackgroundColor(Color.argb(225, 20, 22, 28))
-                setPadding(22, 10, 14, 10)
+                background = pillBg
+                setPadding((12 * density).toInt(), (6 * density).toInt(), (10 * density).toInt(), (6 * density).toInt())
+            }
+            val eye = AnimatedEyeView(service).apply {
+                layoutParams = LinearLayout.LayoutParams((44 * density).toInt(), (28 * density).toInt()).apply {
+                    marginEnd = (10 * density).toInt()
+                }
             }
             val statusTv = TextView(service).apply {
-                text = initialStatus
-                setTextColor(Color.rgb(130, 230, 175))
+                setTextColor(Color.rgb(167, 243, 208))
                 textSize = 12f
                 maxLines = 1
-                setPadding(0, 0, 18, 0)
+                setPadding(0, 0, (12 * density).toInt(), 0)
+            }
+            val stopBg = GradientDrawable().apply {
+                setColor(Color.rgb(210, 42, 42))
+                cornerRadius = 16f * density
             }
             val stopBtn = Button(service).apply {
                 text = "STOP"
                 setTextColor(Color.WHITE)
-                setBackgroundColor(Color.rgb(200, 40, 40))
-                textSize = 12f
-                setPadding(20, 6, 20, 6)
+                background = stopBg
+                textSize = 11f
+                minHeight = 0
+                minimumHeight = 0
+                minWidth = 0
+                minimumWidth = 0
+                setPadding((14 * density).toInt(), (6 * density).toInt(), (14 * density).toInt(), (6 * density).toInt())
                 setOnClickListener {
                     killSwitch.trigger("Overlay Stop button")
                     hide()
@@ -78,8 +108,10 @@ class OverlayController(
                     Toast.makeText(service, "MobOperator stopped", Toast.LENGTH_SHORT).show()
                 }
             }
+            container.addView(eye)
             container.addView(statusTv)
             container.addView(stopBtn)
+            eyeView = eye
             pillStatusView = statusTv
 
             val params = WindowManager.LayoutParams(
@@ -90,12 +122,13 @@ class OverlayController(
                 PixelFormat.TRANSLUCENT
             ).apply {
                 gravity = Gravity.TOP or Gravity.END
-                x = 24
-                y = 120
+                x = (16 * density).toInt()
+                y = (90 * density).toInt()
             }
             runCatching {
                 wm.addView(container, params)
                 pillView = container
+                applyPillStatusLocked(initialStatus)
             }
         }
     }
@@ -105,9 +138,101 @@ class OverlayController(
             if (pillView == null) {
                 show(status)
             } else {
-                pillStatusView?.text = status.take(42)
+                applyPillStatusLocked(status)
             }
         }
+    }
+
+    private fun applyPillStatusLocked(status: String) {
+        val clean = status.trim().take(36)
+        val tv = pillStatusView ?: return
+        if (clean.isEmpty() || clean.equals("Watching", ignoreCase = true) || clean.equals("Ready", ignoreCase = true)) {
+            tv.text = ""
+            tv.visibility = View.GONE
+            eyeView?.setState(AnimatedEyeView.EyeState.WATCHING)
+        } else {
+            tv.text = clean
+            tv.visibility = View.VISIBLE
+            eyeView?.setState(AnimatedEyeView.EyeState.ACTING)
+        }
+    }
+
+    /**
+     * Smoothly glides a visible human-like pointer cursor to `(targetX, targetY)`
+     * before an action executes, then plays a tap ripple.
+     */
+    suspend fun animateCursorTo(
+        targetX: Float,
+        targetY: Float,
+        clickRipple: Boolean = true,
+        durationMs: Long = 260L
+    ) {
+        val arrived = CompletableDeferred<Unit>()
+        withContext(Dispatchers.Main.immediate) {
+            val density = service.resources.displayMetrics.density
+            val sizePx = (48 * density).toInt()
+            val tipOffset = (12f)
+            val destX = (targetX - tipOffset).coerceAtLeast(0f)
+            val destY = (targetY - tipOffset).coerceAtLeast(0f)
+
+            if (cursorView == null) {
+                val cv = FloatingCursorView(service)
+                val dm = service.resources.displayMetrics
+                lastCursorX = (dm.widthPixels / 2f - tipOffset).coerceAtLeast(0f)
+                lastCursorY = (dm.heightPixels / 2f - tipOffset).coerceAtLeast(0f)
+                val lp = WindowManager.LayoutParams(
+                    sizePx,
+                    sizePx,
+                    WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
+                    PixelFormat.TRANSLUCENT
+                ).apply {
+                    gravity = Gravity.TOP or Gravity.START
+                    x = lastCursorX.toInt()
+                    y = lastCursorY.toInt()
+                }
+                if (runCatching { wm.addView(cv, lp) }.isSuccess) {
+                    cursorView = cv
+                    cursorParams = lp
+                } else {
+                    arrived.complete(Unit)
+                    return@withContext
+                }
+            }
+
+            hideCursorRunnable?.let { mainHandler.removeCallbacks(it) }
+            cursorAnimator?.cancel()
+            val startX = lastCursorX
+            val startY = lastCursorY
+            val arcLift = if (kotlin.math.abs(destX - startX) + kotlin.math.abs(destY - startY) > 80f) 26f * density else 0f
+
+            cursorAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+                duration = durationMs
+                interpolator = DecelerateInterpolator(1.4f)
+                addUpdateListener { anim ->
+                    val t = anim.animatedValue as Float
+                    val curX = startX + (destX - startX) * t
+                    val curY = startY + (destY - startY) * t - sin(t * Math.PI).toFloat() * arcLift
+                    lastCursorX = curX
+                    lastCursorY = curY
+                    cursorParams?.let { lp ->
+                        lp.x = curX.toInt()
+                        lp.y = curY.toInt()
+                        cursorView?.let { v -> runCatching { wm.updateViewLayout(v, lp) } }
+                    }
+                    if (t >= 1f && !arrived.isCompleted) {
+                        if (clickRipple) cursorView?.playTapRipple()
+                        arrived.complete(Unit)
+                    }
+                }
+                start()
+            }
+
+            val hideTask = Runnable { hideCursorLocked() }
+            hideCursorRunnable = hideTask
+            mainHandler.postDelayed(hideTask, durationMs + 1800L)
+        }
+        arrived.await()
     }
 
     /**
@@ -257,10 +382,22 @@ class OverlayController(
         runOnMain {
             dismissConfirmLocked(result = false)
             hidePointLocked()
+            hideCursorLocked()
             pillView?.let { runCatching { wm.removeView(it) } }
             pillView = null
+            eyeView = null
             pillStatusView = null
         }
+    }
+
+    private fun hideCursorLocked() {
+        hideCursorRunnable?.let { mainHandler.removeCallbacks(it) }
+        hideCursorRunnable = null
+        cursorAnimator?.cancel()
+        cursorAnimator = null
+        cursorView?.let { runCatching { wm.removeView(it) } }
+        cursorView = null
+        cursorParams = null
     }
 
     private fun dismissConfirmLocked(result: Boolean) {
