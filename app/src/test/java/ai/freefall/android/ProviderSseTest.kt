@@ -1,13 +1,18 @@
 package ai.freefall.android
 
 import ai.freefall.android.providers.AnthropicProvider
+import ai.freefall.android.providers.FailoverProvider
 import ai.freefall.android.providers.GeminiProvider
+import ai.freefall.android.providers.LlmProvider
 import ai.freefall.android.providers.ModelCatalog
 import ai.freefall.android.providers.OpenAiCompatibleProvider
 import ai.freefall.android.providers.OpenAiResponsesProvider
 import ai.freefall.android.providers.OpenRouterProvider
 import ai.freefall.android.providers.ProviderException
+import ai.freefall.android.storage.InMemoryKeyStorage
 import ai.freefall.android.storage.ProviderKind
+import ai.freefall.android.storage.ProviderProfile
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import okhttp3.mockwebserver.MockResponse
@@ -187,5 +192,35 @@ class ProviderSseTest {
             "http://192.168.1.10:20128/v1",
             OpenAiCompatibleProvider.normalizeEndpointBase("192.168.1.10:20128")
         )
+    }
+
+    @Test
+    fun failoverProviderSwitchesOnRateLimitAndPersistsHealthyIndex() = runBlocking {
+        val primary = object : LlmProvider {
+            override val name = "primary:429"
+            override fun stream(systemPrompt: String, userContext: String, frames: List<ai.freefall.android.capture.ScreenFrame>) = flow<String> {
+                throw ProviderException("HTTP 429: rate limit exceeded", statusCode = 429)
+            }
+        }
+        val backup = object : LlmProvider {
+            override val name = "backup:ok"
+            override fun stream(systemPrompt: String, userContext: String, frames: List<ai.freefall.android.capture.ScreenFrame>) = flow {
+                emit("done \"ok\"\n")
+            }
+        }
+        val events = mutableListOf<String>()
+        val failover = FailoverProvider(listOf(primary, backup)) { from, to, _ ->
+            events.add("$from->$to")
+        }
+        val chunks = failover.stream("sys", "ctx", emptyList()).toList()
+        assertEquals(listOf("done \"ok\"\n"), chunks)
+        assertEquals(listOf("primary:429->backup:ok"), events)
+        assertEquals("backup:ok", failover.name)
+
+        val store = InMemoryKeyStorage()
+        store.saveProfile(ProviderProfile(id = "p1", label = "Omni", kindId = "custom", model = "m1", baseUrl = "https://a/v1", apiKey = "k1"))
+        store.saveProfile(ProviderProfile(id = "p2", label = "Gem", kindId = "gemini", model = "gemini-2.5-flash", apiKey = "k2"))
+        store.setActiveProfileId("p1")
+        assertTrue(store.createFailoverProvider() is FailoverProvider)
     }
 }

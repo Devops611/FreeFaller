@@ -5,12 +5,17 @@ import android.content.SharedPreferences
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 import ai.freefall.android.providers.AnthropicProvider
+import ai.freefall.android.providers.FailoverProvider
 import ai.freefall.android.providers.GeminiProvider
 import ai.freefall.android.providers.LlmProvider
 import ai.freefall.android.providers.OpenAiCompatibleProvider
 import ai.freefall.android.providers.OpenAiResponsesProvider
 import ai.freefall.android.providers.OpenRouterProvider
 import ai.freefall.android.voice.AppLanguage
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import java.util.UUID
 
 enum class ProviderKind(
     val id: String,
@@ -30,8 +35,21 @@ enum class ProviderKind(
     }
 }
 
+@Serializable
+data class ProviderProfile(
+    val id: String = UUID.randomUUID().toString(),
+    val label: String,
+    val kindId: String,
+    val model: String,
+    val baseUrl: String = "",
+    val apiKey: String = "",
+    val enabled: Boolean = true
+) {
+    val kind: ProviderKind get() = ProviderKind.fromId(kindId)
+}
+
 /**
- * Contract for provider key/model persistence.
+ * Contract for provider key/model/profile persistence.
  * Implementations must never log or expose stored API keys in `toString()` or telemetry.
  */
 interface KeyStorage {
@@ -50,6 +68,58 @@ interface KeyStorage {
 
     fun getLanguage(): AppLanguage = AppLanguage.AUTO
     fun setLanguage(language: AppLanguage) {}
+
+    fun getProfiles(): List<ProviderProfile> = emptyList()
+    fun saveProfile(profile: ProviderProfile) {}
+    fun deleteProfile(profileId: String) {}
+    fun getActiveProfileId(): String? = null
+    fun setActiveProfileId(profileId: String?) {}
+    fun isAutoFailoverEnabled(): Boolean = true
+    fun setAutoFailoverEnabled(enabled: Boolean) {}
+
+    fun createProviderFromProfile(profile: ProviderProfile): LlmProvider? {
+        val key = profile.apiKey.trim()
+        val kind = profile.kind
+        val baseUrl = profile.baseUrl.trim().takeIf { it.isNotEmpty() } ?: kind.defaultBaseUrl
+        if (key.isEmpty() && kind != ProviderKind.CUSTOM) return null
+        if (kind == ProviderKind.CUSTOM && key.isEmpty() && profile.baseUrl.isBlank()) return null
+        val model = profile.model.trim().ifEmpty { kind.defaultModel }
+        return when (kind) {
+            ProviderKind.OPENAI -> OpenAiResponsesProvider(apiKey = key, model = model, baseUrl = baseUrl)
+            ProviderKind.ANTHROPIC -> AnthropicProvider(apiKey = key, model = model, baseUrl = baseUrl)
+            ProviderKind.GEMINI -> GeminiProvider(apiKey = key, model = model, baseUrl = baseUrl)
+            ProviderKind.OPENROUTER -> OpenRouterProvider(apiKey = key, model = model, baseUrl = baseUrl)
+            ProviderKind.CUSTOM -> OpenAiCompatibleProvider(
+                apiKey = key,
+                model = model,
+                baseUrl = baseUrl,
+                label = profile.label.ifBlank { "custom" }
+            )
+        }
+    }
+
+    fun createFailoverProvider(
+        fallbackProvider: LlmProvider? = null,
+        onFallback: ((from: String, to: String, reason: String) -> Unit)? = null
+    ): LlmProvider? {
+        val profiles = getProfiles().filter { it.enabled }
+        val activeId = getActiveProfileId()
+        val ordered = if (activeId != null) {
+            val active = profiles.firstOrNull { it.id == activeId }
+            val rest = profiles.filter { it.id != activeId }
+            listOfNotNull(active) + rest
+        } else {
+            profiles
+        }
+        val built = ordered.mapNotNull(::createProviderFromProfile).toMutableList()
+        if (built.isEmpty()) {
+            val primary = fallbackProvider ?: createProvider() ?: return null
+            built.add(primary)
+        } else if (!isAutoFailoverEnabled()) {
+            return built.first()
+        }
+        return if (built.size == 1) built.first() else FailoverProvider(built, onFallback)
+    }
 
     fun createProvider(provider: ProviderKind = getSelectedProvider()): LlmProvider? {
         val key = getApiKey(provider)?.trim().orEmpty()
@@ -157,6 +227,42 @@ class KeyStore(context: Context) : KeyStorage {
         prefs.edit().putString(KEY_LANGUAGE, language.name).apply()
     }
 
+    override fun getProfiles(): List<ProviderProfile> {
+        val raw = prefs.getString(KEY_PROFILES, null) ?: return emptyList()
+        return runCatching { profileJson.decodeFromString<List<ProviderProfile>>(raw) }.getOrDefault(emptyList())
+    }
+
+    override fun saveProfile(profile: ProviderProfile) {
+        val current = getProfiles().toMutableList()
+        val idx = current.indexOfFirst { it.id == profile.id }
+        if (idx >= 0) current[idx] = profile else current.add(profile)
+        prefs.edit().putString(KEY_PROFILES, profileJson.encodeToString(current)).apply()
+    }
+
+    override fun deleteProfile(profileId: String) {
+        val filtered = getProfiles().filterNot { it.id == profileId }
+        prefs.edit().putString(KEY_PROFILES, profileJson.encodeToString(filtered)).apply()
+        if (getActiveProfileId() == profileId) {
+            setActiveProfileId(filtered.firstOrNull()?.id)
+        }
+    }
+
+    override fun getActiveProfileId(): String? =
+        prefs.getString(KEY_ACTIVE_PROFILE, null)?.takeIf { it.isNotBlank() }
+
+    override fun setActiveProfileId(profileId: String?) {
+        prefs.edit().apply {
+            if (profileId.isNullOrBlank()) remove(KEY_ACTIVE_PROFILE)
+            else putString(KEY_ACTIVE_PROFILE, profileId)
+        }.apply()
+    }
+
+    override fun isAutoFailoverEnabled(): Boolean = prefs.getBoolean(KEY_AUTO_FAILOVER, true)
+
+    override fun setAutoFailoverEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_AUTO_FAILOVER, enabled).apply()
+    }
+
     override fun toString(): String {
         val configured = ProviderKind.entries.filter(::hasApiKey).joinToString(",") { it.id }
         return "KeyStore(selected=${getSelectedProvider().id}, configured=[$configured])"
@@ -166,6 +272,10 @@ class KeyStore(context: Context) : KeyStorage {
         private const val PREFS_NAME = "freefall_secure_keys"
         private const val KEY_SELECTED_PROVIDER = "selected_provider"
         private const val KEY_LANGUAGE = "selected_language"
+        private const val KEY_PROFILES = "provider_profiles_v1"
+        private const val KEY_ACTIVE_PROFILE = "active_profile_id"
+        private const val KEY_AUTO_FAILOVER = "auto_failover_enabled"
+        private val profileJson = Json { ignoreUnknownKeys = true }
 
         private fun apiKeyPref(provider: ProviderKind): String = "api_key_${provider.id}"
         private fun modelPref(provider: ProviderKind): String = "model_${provider.id}"
@@ -179,6 +289,9 @@ class KeyStore(context: Context) : KeyStorage {
 class InMemoryKeyStorage : KeyStorage {
     private val keys = mutableMapOf<ProviderKind, String>()
     private val models = mutableMapOf<ProviderKind, String>()
+    private val profiles = mutableListOf<ProviderProfile>()
+    private var activeProfileId: String? = null
+    private var autoFailover: Boolean = true
     private var selected: ProviderKind = ProviderKind.OPENAI
 
     override fun getApiKey(provider: ProviderKind): String? = keys[provider]
@@ -200,6 +313,30 @@ class InMemoryKeyStorage : KeyStorage {
     override fun setModel(provider: ProviderKind, model: String?) {
         val trimmed = model?.trim()
         if (trimmed.isNullOrEmpty()) models.remove(provider) else models[provider] = trimmed
+    }
+
+    override fun getProfiles(): List<ProviderProfile> = profiles.toList()
+
+    override fun saveProfile(profile: ProviderProfile) {
+        val idx = profiles.indexOfFirst { it.id == profile.id }
+        if (idx >= 0) profiles[idx] = profile else profiles.add(profile)
+    }
+
+    override fun deleteProfile(profileId: String) {
+        profiles.removeAll { it.id == profileId }
+        if (activeProfileId == profileId) activeProfileId = profiles.firstOrNull()?.id
+    }
+
+    override fun getActiveProfileId(): String? = activeProfileId
+
+    override fun setActiveProfileId(profileId: String?) {
+        activeProfileId = profileId
+    }
+
+    override fun isAutoFailoverEnabled(): Boolean = autoFailover
+
+    override fun setAutoFailoverEnabled(enabled: Boolean) {
+        autoFailover = enabled
     }
 
     override fun toString(): String {

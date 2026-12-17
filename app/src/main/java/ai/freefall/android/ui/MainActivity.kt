@@ -40,6 +40,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
@@ -87,6 +88,7 @@ import ai.freefall.android.safety.SafetyGate
 import ai.freefall.android.safety.VerdictAction
 import ai.freefall.android.storage.KeyStore
 import ai.freefall.android.storage.ProviderKind
+import ai.freefall.android.storage.ProviderProfile
 import ai.freefall.android.voice.AppLanguage
 import ai.freefall.android.voice.VoiceController
 import kotlinx.coroutines.CompletableDeferred
@@ -150,6 +152,9 @@ fun FreefallHomeScreen(app: FreefallApp) {
     var hasKey by remember { mutableStateOf(keyStore.hasApiKey(selectedProvider)) }
     var currentModel by remember { mutableStateOf(keyStore.getModel(selectedProvider)) }
     var currentBaseUrl by remember { mutableStateOf(keyStore.getBaseUrl(selectedProvider).orEmpty()) }
+    var savedProfiles by remember { mutableStateOf(keyStore.getProfiles()) }
+    var activeProfileId by remember { mutableStateOf(keyStore.getActiveProfileId()) }
+    var autoFailover by remember { mutableStateOf(keyStore.isAutoFailoverEnabled()) }
     var showKeyDialog by remember { mutableStateOf(false) }
 
     var taskText by remember { mutableStateOf("") }
@@ -295,7 +300,16 @@ fun FreefallHomeScreen(app: FreefallApp) {
             return summary
         }
 
-        val llmProvider = keyStore.createProvider(selectedProvider)
+        val llmProvider = keyStore.createFailoverProvider(
+            onFallback = { from, to, reason ->
+                val note = "⚡ Failover: $from → $to ($reason)"
+                axService?.overlay?.updateStatus("⚡ Backup: $to")
+                scope.launch(Dispatchers.Main.immediate) {
+                    statusText = note
+                    liveLogs.add(note)
+                }
+            }
+        )
         if (llmProvider == null) {
             val msg = "Add an API key for ${selectedProvider.displayName} first (Step 2)."
             statusText = msg
@@ -435,7 +449,7 @@ fun FreefallHomeScreen(app: FreefallApp) {
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        val setupReady = axConnected && captureActive && (hasKey || selectedProvider == ProviderKind.CUSTOM)
+        val setupReady = axConnected && captureActive && (savedProfiles.isNotEmpty() || hasKey || selectedProvider == ProviderKind.CUSTOM)
 
         // Header + Control Telemetry Bar
         Row(
@@ -763,6 +777,61 @@ fun FreefallHomeScreen(app: FreefallApp) {
                         style = MaterialTheme.typography.bodySmall
                     )
 
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Auto-Failover on Limit", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                            Text("Automatically switch to next saved profile on 429/402", style = MaterialTheme.typography.bodySmall)
+                        }
+                        Switch(
+                            checked = autoFailover,
+                            onCheckedChange = {
+                                autoFailover = it
+                                keyStore.setAutoFailoverEnabled(it)
+                            }
+                        )
+                    }
+
+                    if (savedProfiles.isNotEmpty()) {
+                        Text("Saved Profiles (${savedProfiles.size})", style = MaterialTheme.typography.labelMedium)
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            savedProfiles.forEach { prof ->
+                                val isActive = prof.id == activeProfileId
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    FilterChip(
+                                        selected = isActive,
+                                        onClick = {
+                                            activeProfileId = prof.id
+                                            keyStore.setActiveProfileId(prof.id)
+                                            selectedProvider = prof.kind
+                                            keyStore.setSelectedProvider(prof.kind)
+                                            currentModel = prof.model
+                                            currentBaseUrl = prof.baseUrl
+                                            statusText = "Active profile: ${prof.label}"
+                                            statusTone = StatusTone.SUCCESS
+                                        },
+                                        label = { Text("${if (isActive) "★ " else ""}${prof.label}") },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    TextButton(onClick = {
+                                        keyStore.deleteProfile(prof.id)
+                                        savedProfiles = keyStore.getProfiles()
+                                        activeProfileId = keyStore.getActiveProfileId()
+                                    }) {
+                                        Text("✕")
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     HorizontalDivider()
 
                     Text("Control Mode", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
@@ -822,8 +891,33 @@ fun FreefallHomeScreen(app: FreefallApp) {
                 hasKey = keyStore.hasApiKey(selectedProvider)
                 currentModel = keyStore.getModel(selectedProvider)
                 currentBaseUrl = keyStore.getBaseUrl(selectedProvider).orEmpty()
+
+                val effectiveKey = newKey.trim().ifEmpty { keyStore.getApiKey(selectedProvider).orEmpty() }
+                val effectiveModel = currentModel
+                val effectiveUrl = currentBaseUrl.ifBlank { selectedProvider.defaultBaseUrl }
+                val hostTag = runCatching { java.net.URI(effectiveUrl).host }.getOrNull().orEmpty()
+                val label = if (selectedProvider == ProviderKind.CUSTOM && hostTag.isNotBlank()) {
+                    "$hostTag • $effectiveModel"
+                } else {
+                    "${selectedProvider.displayName} • $effectiveModel"
+                }
+                val profileId = "${selectedProvider.id}|$effectiveUrl|$effectiveModel"
+                val profile = ProviderProfile(
+                    id = profileId,
+                    label = label,
+                    kindId = selectedProvider.id,
+                    model = effectiveModel,
+                    baseUrl = effectiveUrl,
+                    apiKey = effectiveKey,
+                    enabled = true
+                )
+                keyStore.saveProfile(profile)
+                keyStore.setActiveProfileId(profile.id)
+                savedProfiles = keyStore.getProfiles()
+                activeProfileId = keyStore.getActiveProfileId()
+
                 showKeyDialog = false
-                statusText = "${selectedProvider.displayName} saved ($currentModel)"
+                statusText = "Saved profile: $label"
                 statusTone = StatusTone.SUCCESS
             },
             onClearKey = {
