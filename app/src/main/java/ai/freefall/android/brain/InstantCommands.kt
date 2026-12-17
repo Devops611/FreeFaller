@@ -13,9 +13,15 @@ object InstantCommands {
         if (clean.isEmpty()) return null
 
         return when (clean.lowercase()) {
-            "go back", "back" -> listOf("press back")
-            "go home", "home" -> listOf("press home")
-            "recents", "recent apps" -> listOf("press recents")
+            "go back", "back", "পিছনে যাও", "ব্যাক", "पीछे जाओ", "वापस जाओ" -> listOf("press back")
+            "go home", "home", "হোমে যাও", "হোম", "होम जाओ", "होम" -> listOf("press home")
+            "recents", "recent apps", "রিসেন্ট", "रीसेंट" -> listOf("press recents")
+            "নিচে স্ক্রল", "নিচে যাও", "नीचे स्क्रॉल", "नीचे जाओ" ->
+                listOf("scroll ${frameWidth / 2} ${frameHeight / 2} 0 -360")
+            "উপরে স্ক্রল", "উপরে যাও", "ऊपर स्क्रॉल", "ऊपर जाओ" ->
+                listOf("scroll ${frameWidth / 2} ${frameHeight / 2} 0 360")
+            "সেটিংস খোলো", "সেটিংস ওপেন করো", "सेटिंग्स खोलो" ->
+                listOf("open \"Settings\"")
             else -> {
                 OPEN_RX.matchEntire(clean)?.let { m ->
                     val name = m.groupValues[1].trim()

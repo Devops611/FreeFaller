@@ -10,6 +10,7 @@ import ai.freefall.android.providers.LlmProvider
 import ai.freefall.android.providers.OpenAiCompatibleProvider
 import ai.freefall.android.providers.OpenAiResponsesProvider
 import ai.freefall.android.providers.OpenRouterProvider
+import ai.freefall.android.voice.AppLanguage
 
 enum class ProviderKind(
     val id: String,
@@ -46,6 +47,9 @@ interface KeyStorage {
 
     fun getBaseUrl(provider: ProviderKind): String? = null
     fun setBaseUrl(provider: ProviderKind, baseUrl: String?) {}
+
+    fun getLanguage(): AppLanguage = AppLanguage.AUTO
+    fun setLanguage(language: AppLanguage) {}
 
     fun createProvider(provider: ProviderKind = getSelectedProvider()): LlmProvider? {
         val key = getApiKey(provider)?.trim().orEmpty()
@@ -146,6 +150,13 @@ class KeyStore(context: Context) : KeyStorage {
         }.apply()
     }
 
+    override fun getLanguage(): AppLanguage =
+        AppLanguage.entries.firstOrNull { it.name == prefs.getString(KEY_LANGUAGE, null) } ?: AppLanguage.AUTO
+
+    override fun setLanguage(language: AppLanguage) {
+        prefs.edit().putString(KEY_LANGUAGE, language.name).apply()
+    }
+
     override fun toString(): String {
         val configured = ProviderKind.entries.filter(::hasApiKey).joinToString(",") { it.id }
         return "KeyStore(selected=${getSelectedProvider().id}, configured=[$configured])"
@@ -154,6 +165,7 @@ class KeyStore(context: Context) : KeyStorage {
     companion object {
         private const val PREFS_NAME = "freefall_secure_keys"
         private const val KEY_SELECTED_PROVIDER = "selected_provider"
+        private const val KEY_LANGUAGE = "selected_language"
 
         private fun apiKeyPref(provider: ProviderKind): String = "api_key_${provider.id}"
         private fun modelPref(provider: ProviderKind): String = "model_${provider.id}"

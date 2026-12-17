@@ -1,6 +1,7 @@
 package ai.freefall.android
 
 import ai.freefall.android.brain.Command
+import ai.freefall.android.brain.InstantCommands
 import ai.freefall.android.brain.LineParser
 import ai.freefall.android.brain.ParseResult
 import ai.freefall.android.capture.FrameGate
@@ -117,5 +118,14 @@ class CoreLogicTest {
         assertEquals("com.example.notes", ActionExecutor.resolveLaunchablePackage("notes", apps))
         assertNull(ActionExecutor.resolveLaunchablePackage("nonexistent", apps))
         assertNull(ActionExecutor.resolveLaunchablePackage("   ", apps))
+    }
+
+    @Test
+    fun instantCommandsSupportBanglaHindiAndEnglish() {
+        assertEquals(listOf("press back"), InstantCommands.match("পিছনে যাও", 1080, 2400))
+        assertEquals(listOf("press home"), InstantCommands.match("होम जाओ", 1080, 2400))
+        assertEquals(listOf("open \"Settings\""), InstantCommands.match("সেটিংস খোলো", 1080, 2400))
+        assertEquals(listOf("open \"Settings\""), InstantCommands.match("सेटिंग्स खोलो", 1080, 2400))
+        assertEquals(listOf("scroll 540 1200 0 -360"), InstantCommands.match("নিচে যাও", 1080, 2400))
     }
 }

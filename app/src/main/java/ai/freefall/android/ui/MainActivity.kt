@@ -132,7 +132,12 @@ fun FreefallHomeScreen(app: FreefallApp) {
 
     var taskText by remember { mutableStateOf("") }
     var mode by remember { mutableStateOf(ExecutionMode.BACKGROUND) }
-    var selectedLang by remember { mutableStateOf(AppLanguage.AUTO) }
+    var selectedLang by remember { mutableStateOf(keyStore.getLanguage()) }
+    var setupExpanded by remember { mutableStateOf(false) }
+
+    LaunchedEffect(selectedLang) {
+        voice.setLanguage(selectedLang)
+    }
     var statusText by remember { mutableStateOf("Enable Accessibility & Screen Capture, then enter a task.") }
     var statusTone by remember { mutableStateOf(StatusTone.NEUTRAL) }
     var runningJob by remember { mutableStateOf<Job?>(null) }
@@ -264,7 +269,7 @@ fun FreefallHomeScreen(app: FreefallApp) {
             statusText = summary
             statusTone = StatusTone.SUCCESS
             axService.overlay?.updateStatus("Done ✅")
-            if (speakReply) voice.speakAndAwait("Done.")
+            if (speakReply) voice.speakAndAwait(selectedLang.doneReply)
             return summary
         }
 
@@ -289,7 +294,7 @@ fun FreefallHomeScreen(app: FreefallApp) {
         axService?.overlay?.show("T1 • Planning...")
         statusText = "Running with ${selectedProvider.displayName} ($currentModel)..."
         statusTone = StatusTone.RUNNING
-        if (speakReply) voice.speak("Working on it.")
+        if (speakReply) voice.speak(selectedLang.workingReply)
 
         val runsDir = File(context.filesDir, "runs")
         val telemetry = TelemetryLogger(runsDir, app.clock)
@@ -371,7 +376,7 @@ fun FreefallHomeScreen(app: FreefallApp) {
             if (speakReply) {
                 val spokenSummary = when {
                     result.status == RunStatus.DONE && result.summary.isNotBlank() -> result.summary
-                    result.status == RunStatus.DONE -> "Done."
+                    result.status == RunStatus.DONE -> selectedLang.doneReply
                     else -> result.error ?: "Stopped with ${result.status.name}."
                 }
                 voice.speakAndAwait(spokenSummary)
@@ -408,7 +413,9 @@ fun FreefallHomeScreen(app: FreefallApp) {
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // Header
+        val setupReady = axConnected && captureActive && (hasKey || selectedProvider == ProviderKind.CUSTOM)
+
+        // Header + Setup Toggle
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -418,21 +425,45 @@ fun FreefallHomeScreen(app: FreefallApp) {
                 Text("MobOperator", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
                 Text("moboperator.com • Visual AI Coworker", style = MaterialTheme.typography.bodySmall)
             }
-            if (captureActive || runningJob != null) {
-                Button(
-                    onClick = {
-                        app.killSwitch.trigger("Stopped from app")
-                        FreefallAccessibilityService.instance?.overlay?.hide()
-                        context.stopService(Intent(context, ScreenCaptureService::class.java))
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
-                ) {
-                    Text("STOP")
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                OutlinedButton(onClick = { setupExpanded = !setupExpanded }) {
+                    Text(if (setupReady) "⚙️ Setup ✅" else "⚙️ Setup ⚠️")
+                }
+                if (captureActive || runningJob != null || liveCallJob != null) {
+                    Button(
+                        onClick = {
+                            app.killSwitch.trigger("Stopped from app")
+                            FreefallAccessibilityService.instance?.overlay?.hide()
+                            context.stopService(Intent(context, ScreenCaptureService::class.java))
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                    ) {
+                        Text("STOP")
+                    }
                 }
             }
         }
 
-        // Status Card
+        // Native Language Activation Bar (Top-level for 1-tap switching)
+        Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            AppLanguage.entries.forEach { lang ->
+                FilterChip(
+                    selected = selectedLang == lang,
+                    onClick = {
+                        selectedLang = lang
+                        keyStore.setLanguage(lang)
+                        voice.setLanguage(lang)
+                    },
+                    label = { Text(lang.label) }
+                )
+            }
+        }
+
+        // Status Banner
         val cardColors = when (statusTone) {
             StatusTone.SUCCESS -> CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)
             StatusTone.ERROR -> CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer)
@@ -452,188 +483,16 @@ fun FreefallHomeScreen(app: FreefallApp) {
             }
         }
 
-        // Setup Checklist Card
+        // Primary Coworker Workspace Card
         ElevatedCard(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("1. Setup & Permissions", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-
-                SetupRow(
-                    title = "Accessibility Service",
-                    subtitle = if (axConnected) "Connected (reads #N elements & taps)" else "Required to read UI & tap",
-                    ok = axConnected,
-                    actionLabel = if (axConnected) "Settings" else "Enable",
-                    onAction = { context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
-                )
-
-                HorizontalDivider()
-
-                SetupRow(
-                    title = "Screen Capture",
-                    subtitle = if (captureActive) "Active (STOP pill visible)" else "Required for AI to see screen",
-                    ok = captureActive,
-                    actionLabel = if (captureActive) "Restart" else "Start",
-                    onAction = {
-                        val mgr = context.getSystemService(MediaProjectionManager::class.java)
-                        projectionLauncher.launch(mgr.createScreenCaptureIntent())
-                    }
-                )
-            }
-        }
-
-        // AI Provider Card
-        ElevatedCard(modifier = Modifier.fillMaxWidth()) {
-            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text("2. AI Provider", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                    OutlinedButton(onClick = { showKeyDialog = true }) {
-                        Text(if (hasKey) "Configure & Test" else "Add API Key")
-                    }
-                }
-
-                Row(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    ProviderKind.entries.forEach { kind ->
-                        FilterChip(
-                            selected = selectedProvider == kind,
-                            onClick = {
-                                selectedProvider = kind
-                                keyStore.setSelectedProvider(kind)
-                                hasKey = keyStore.hasApiKey(kind)
-                                currentModel = keyStore.getModel(kind)
-                                currentBaseUrl = keyStore.getBaseUrl(kind).orEmpty()
-                            },
-                            label = { Text(kind.displayName) }
-                        )
-                    }
-                }
-
-                Text(
-                    text = "${selectedProvider.displayName} • $currentModel • " +
-                        if (hasKey) "Key saved ✅" else "No API key ⚠️ (tap Add API Key)",
-                    style = MaterialTheme.typography.bodySmall
-                )
-            }
-        }
-
-        // Mode Card
-        ElevatedCard(modifier = Modifier.fillMaxWidth()) {
-            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("3. Control Mode", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                Row(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    ExecutionMode.entries.forEach { m ->
-                        FilterChip(
-                            selected = mode == m,
-                            onClick = { mode = m },
-                            label = { Text(modeLabel(m)) }
-                        )
-                    }
-                }
-                Text(modeDescription(mode), style = MaterialTheme.typography.bodySmall)
-                HorizontalDivider()
-                Text("Voice & Reply Language", style = MaterialTheme.typography.labelMedium)
-                Row(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    AppLanguage.entries.forEach { lang ->
-                        FilterChip(
-                            selected = selectedLang == lang,
-                            onClick = {
-                                selectedLang = lang
-                                voice.setLanguage(lang)
-                            },
-                            label = { Text(lang.label) }
-                        )
-                    }
-                }
-            }
-        }
-
-        // Task Runner Card
-        ElevatedCard(modifier = Modifier.fillMaxWidth()) {
-            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("4. Run a Task", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-
-                OutlinedTextField(
-                    value = taskText,
-                    onValueChange = { taskText = it },
-                    label = { Text("What should MobOperator do?") },
-                    placeholder = { Text("e.g. Open Settings or Turn on Wi-Fi") },
-                    modifier = Modifier.fillMaxWidth(),
-                    maxLines = 3
-                )
-
-                Row(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    listOf("Open Settings", "Scroll down", "Go home").forEach { sample ->
-                        AssistChip(
-                            onClick = { taskText = sample },
-                            label = { Text(sample) }
-                        )
-                    }
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    OutlinedButton(
-                        enabled = runningJob == null && !listeningVoice,
-                        onClick = {
-                            val granted = ContextCompat.checkSelfPermission(
-                                context,
-                                Manifest.permission.RECORD_AUDIO
-                            ) == PackageManager.PERMISSION_GRANTED
-                            if (granted) {
-                                listeningVoice = true
-                                voice.startListening(
-                                    onResult = { spoken ->
-                                        listeningVoice = false
-                                        taskText = spoken
-                                        statusText = "Heard: \"$spoken\""
-                                        statusTone = StatusTone.NEUTRAL
-                                    },
-                                    onError = { code ->
-                                        listeningVoice = false
-                                        statusText = "Voice error ($code)"
-                                        statusTone = StatusTone.ERROR
-                                    }
-                                )
-                            } else {
-                                audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                            }
-                        }
-                    ) {
-                        Text(if (listeningVoice) "Listening..." else "Voice")
-                    }
-
-                    Button(
-                        enabled = runningJob == null && liveCallJob == null && taskText.isNotBlank(),
-                        onClick = {
-                            val trimmedTask = taskText.trim()
-                            runningJob = scope.launch {
-                                try {
-                                    executeTaskSuspend(trimmedTask, speakReply = true)
-                                } finally {
-                                    runningJob = null
-                                }
-                            }
-                        },
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Text(if (runningJob == null) "Run Task" else "Running...")
-                    }
+                val callButtonLabel = when {
+                    liveCallJob != null && selectedLang == AppLanguage.BANGLA -> "🔴 লাইভ কল বন্ধ করুন"
+                    liveCallJob != null && selectedLang == AppLanguage.HINDI -> "🔴 लाइव कॉल बंद करें"
+                    liveCallJob != null -> "🔴 End Live Coworker Call"
+                    selectedLang == AppLanguage.BANGLA -> "🎙️ লাইভ ভয়েস কল শুরু করুন (বাংলা)"
+                    selectedLang == AppLanguage.HINDI -> "🎙️ लाइव वॉइस कॉल शुरू करें (हिन्दी)"
+                    else -> "🎙️ Start Live Coworker Call"
                 }
 
                 Button(
@@ -662,9 +521,9 @@ fun FreefallHomeScreen(app: FreefallApp) {
                         FreefallAccessibilityService.instance?.overlay?.show("🎙️ Live Call")
                         liveCallJob = scope.launch {
                             try {
-                                statusText = "🎙️ Live Call started. Speak your command..."
+                                statusText = "🎙️ Live Call active (${selectedLang.label})..."
                                 statusTone = StatusTone.RUNNING
-                                voice.speakAndAwait("MobOperator live. What should I do?")
+                                voice.speakAndAwait(selectedLang.liveGreeting)
                                 while (isActive && !app.killSwitch.stopped) {
                                     FreefallAccessibilityService.instance?.overlay?.updateStatus("🎙️ Listening...")
                                     statusText = "🎙️ Listening (${selectedLang.label})..."
@@ -682,7 +541,7 @@ fun FreefallHomeScreen(app: FreefallApp) {
                                             "থামো", "বন্ধ করো", "रुको", "बंद करो"
                                         )
                                     ) {
-                                        voice.speakAndAwait("Stopping live call.")
+                                        voice.speakAndAwait(selectedLang.doneReply)
                                         break
                                     }
                                     executeTaskSuspend(spoken, speakReply = true)
@@ -697,11 +556,181 @@ fun FreefallHomeScreen(app: FreefallApp) {
                         }
                     },
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = if (liveCallJob != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.tertiary
+                        containerColor = if (liveCallJob != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
                     ),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text(if (liveCallJob != null) "End Live Voice Call" else "Start Live Voice Call (Coworker Mode)")
+                    Text(callButtonLabel)
+                }
+
+                HorizontalDivider()
+
+                val taskPlaceholder = when (selectedLang) {
+                    AppLanguage.BANGLA -> "যেমন: সেটিংস খোলো বা Wi-Fi চালু করো"
+                    AppLanguage.HINDI -> "जैसे: सेटिंग्स खोलो या Wi-Fi चालू करो"
+                    else -> "e.g. Open Settings or Turn on Wi-Fi"
+                }
+                OutlinedTextField(
+                    value = taskText,
+                    onValueChange = { taskText = it },
+                    label = { Text("Command / Task (${selectedLang.label})") },
+                    placeholder = { Text(taskPlaceholder) },
+                    modifier = Modifier.fillMaxWidth(),
+                    maxLines = 3
+                )
+
+                val quickSamples = when (selectedLang) {
+                    AppLanguage.BANGLA -> listOf("সেটিংস খোলো", "নিচে যাও", "হোমে যাও")
+                    AppLanguage.HINDI -> listOf("सेटिंग्स खोलो", "नीचे जाओ", "होम जाओ")
+                    else -> listOf("Open Settings", "Scroll down", "Go home")
+                }
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    quickSamples.forEach { sample ->
+                        AssistChip(
+                            onClick = { taskText = sample },
+                            label = { Text(sample) }
+                        )
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        enabled = runningJob == null && liveCallJob == null && !listeningVoice,
+                        onClick = {
+                            val granted = ContextCompat.checkSelfPermission(
+                                context,
+                                Manifest.permission.RECORD_AUDIO
+                            ) == PackageManager.PERMISSION_GRANTED
+                            if (granted) {
+                                listeningVoice = true
+                                voice.startListening(
+                                    onResult = { spoken ->
+                                        listeningVoice = false
+                                        taskText = spoken
+                                        statusText = "Heard: \"$spoken\""
+                                        statusTone = StatusTone.NEUTRAL
+                                    },
+                                    onError = { code ->
+                                        listeningVoice = false
+                                        statusText = "Voice error ($code)"
+                                        statusTone = StatusTone.ERROR
+                                    }
+                                )
+                            } else {
+                                audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                            }
+                        }
+                    ) {
+                        Text(if (listeningVoice) "Listening..." else "🎙️ Speak")
+                    }
+
+                    Button(
+                        enabled = runningJob == null && liveCallJob == null && taskText.isNotBlank(),
+                        onClick = {
+                            val trimmedTask = taskText.trim()
+                            runningJob = scope.launch {
+                                try {
+                                    executeTaskSuspend(trimmedTask, speakReply = true)
+                                } finally {
+                                    runningJob = null
+                                }
+                            }
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text(if (runningJob == null) "Run Task" else "Running...")
+                    }
+                }
+            }
+        }
+
+        // Collapsible Setup & AI Settings (auto-shown until ready, or toggled via ⚙️ Setup)
+        if (!setupReady || setupExpanded) {
+            ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("Setup & AI Settings", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+
+                    SetupRow(
+                        title = "Accessibility Service",
+                        subtitle = if (axConnected) "Connected (reads #N elements & taps)" else "Required to read UI & tap",
+                        ok = axConnected,
+                        actionLabel = if (axConnected) "Settings" else "Enable",
+                        onAction = { context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
+                    )
+
+                    HorizontalDivider()
+
+                    SetupRow(
+                        title = "Screen Capture",
+                        subtitle = if (captureActive) "Active (STOP pill visible)" else "Required for AI to see screen",
+                        ok = captureActive,
+                        actionLabel = if (captureActive) "Restart" else "Start",
+                        onAction = {
+                            val mgr = context.getSystemService(MediaProjectionManager::class.java)
+                            projectionLauncher.launch(mgr.createScreenCaptureIntent())
+                        }
+                    )
+
+                    HorizontalDivider()
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("AI Provider", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                        OutlinedButton(onClick = { showKeyDialog = true }) {
+                            Text(if (hasKey || selectedProvider == ProviderKind.CUSTOM) "Configure & Test" else "Add API Key")
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        ProviderKind.entries.forEach { kind ->
+                            FilterChip(
+                                selected = selectedProvider == kind,
+                                onClick = {
+                                    selectedProvider = kind
+                                    keyStore.setSelectedProvider(kind)
+                                    hasKey = keyStore.hasApiKey(kind)
+                                    currentModel = keyStore.getModel(kind)
+                                    currentBaseUrl = keyStore.getBaseUrl(kind).orEmpty()
+                                },
+                                label = { Text(kind.displayName) }
+                            )
+                        }
+                    }
+
+                    Text(
+                        text = "${selectedProvider.displayName} • $currentModel • " +
+                            if (hasKey) "Key saved ✅" else if (selectedProvider == ProviderKind.CUSTOM) "Custom endpoint" else "No API key ⚠️",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+
+                    HorizontalDivider()
+
+                    Text("Control Mode", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        ExecutionMode.entries.forEach { m ->
+                            FilterChip(
+                                selected = mode == m,
+                                onClick = { mode = m },
+                                label = { Text(modeLabel(m)) }
+                            )
+                        }
+                    }
+                    Text(modeDescription(mode), style = MaterialTheme.typography.bodySmall)
                 }
             }
         }

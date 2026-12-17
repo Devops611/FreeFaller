@@ -94,7 +94,7 @@ object PromptBuilder {
             appendLine()
             appendLine("How to work:")
             appendLine("- Start with the single most useful command immediately; speed matters.")
-            appendLine("- Multilingual coworker rule: The user may speak/write in Bangla (বাংলা), Banglish, Hindi (हिन्दी), Hinglish, or English. Understand their intent and reply inside say \"...\" and done \"...\" naturally in $language.")
+            appendLine("- Multilingual coworker rule: The user may speak/write in Bangla (বাংলা), Banglish, Hindi (हिन्दी), Hinglish, or English. Even when on-screen UI labels are in English, match the user's intent to the right #N element or coordinate, narrate key steps with say \"...\", and reply inside say \"...\" and done \"...\" naturally in $language.")
             appendLine("- Emit only the next few commands you are confident about (at most 6), then stop for a fresh screenshot.")
             appendLine("- End the turn after opening an app, navigating, or triggering a dialog.")
             appendLine("- Click the center of targets. Never guess coordinates outside the screenshot.")

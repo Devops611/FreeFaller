@@ -21,12 +21,43 @@ import java.util.concurrent.ConcurrentHashMap
 enum class AppLanguage(
     val label: String,
     val bcp47: String,
-    val promptInstruction: String
+    val promptInstruction: String,
+    val liveGreeting: String,
+    val workingReply: String,
+    val doneReply: String
 ) {
-    AUTO("Auto", "", "the exact same language the user used (Bangla, Hindi, or English)"),
-    ENGLISH("English", "en-US", "English"),
-    BANGLA("বাংলা", "bn-BD", "Bangla (বাংলা)"),
-    HINDI("हिन्दी", "hi-IN", "Hindi (हिन्दी)")
+    AUTO(
+        "Auto",
+        "",
+        "the exact same language the user used (Bangla, Hindi, or English)",
+        "MobOperator live. What should I do?",
+        "Got it, working on it.",
+        "Done."
+    ),
+    ENGLISH(
+        "English",
+        "en-US",
+        "English",
+        "MobOperator live. What should I do?",
+        "Got it, working on it.",
+        "Done."
+    ),
+    BANGLA(
+        "বাংলা",
+        "bn-BD",
+        "Bangla (বাংলা)",
+        "মব-অপারেটর লাইভ। বলুন, আমি কী করব?",
+        "ঠিক আছে, কাজ করছি।",
+        "কাজ হয়ে গেছে।"
+    ),
+    HINDI(
+        "हिन्दी",
+        "hi-IN",
+        "Hindi (हिन्दी)",
+        "मोबऑपरेटर लाइव है। बताइए, मैं क्या करूँ?",
+        "ठीक है, काम कर रहा हूँ।",
+        "काम हो गया।"
+    )
 }
 
 /**
@@ -53,7 +84,10 @@ class VoiceController(private val context: Context) {
         currentLanguage = lang
         if (!ttsReady) return
         val locale = if (lang.bcp47.isBlank()) Locale.getDefault() else Locale.forLanguageTag(lang.bcp47)
-        val res = tts?.setLanguage(locale)
+        var res = tts?.setLanguage(locale)
+        if ((res == TextToSpeech.LANG_MISSING_DATA || res == TextToSpeech.LANG_NOT_SUPPORTED) && lang == AppLanguage.BANGLA) {
+            res = tts?.setLanguage(Locale.forLanguageTag("bn-IN"))
+        }
         if (res == TextToSpeech.LANG_MISSING_DATA || res == TextToSpeech.LANG_NOT_SUPPORTED) {
             tts?.language = Locale.US
         }
