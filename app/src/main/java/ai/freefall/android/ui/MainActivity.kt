@@ -8,6 +8,7 @@ import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.speech.SpeechRecognizer
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -83,9 +84,12 @@ import ai.freefall.android.safety.VerdictAction
 import ai.freefall.android.storage.KeyStore
 import ai.freefall.android.storage.ProviderKind
 import ai.freefall.android.voice.VoiceController
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.take
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
@@ -128,6 +132,7 @@ fun FreefallHomeScreen(app: FreefallApp) {
     var statusText by remember { mutableStateOf("Enable Accessibility & Screen Capture, then enter a task.") }
     var statusTone by remember { mutableStateOf(StatusTone.NEUTRAL) }
     var runningJob by remember { mutableStateOf<Job?>(null) }
+    var liveCallJob by remember { mutableStateOf<Job?>(null) }
     var listeningVoice by remember { mutableStateOf(false) }
     var captureRequested by remember { mutableStateOf(false) }
     val liveLogs = remember { mutableStateListOf<String>() }
@@ -139,8 +144,13 @@ fun FreefallHomeScreen(app: FreefallApp) {
 
     LaunchedEffect(stopped) {
         if (stopped) {
+            liveCallJob?.cancel()
+            liveCallJob = null
             runningJob?.cancel()
             runningJob = null
+            listeningVoice = false
+            voice.stopListening()
+            voice.stopSpeaking()
             statusText = app.killSwitch.reason ?: "Stopped"
             statusTone = StatusTone.ERROR
             captureRequested = false
@@ -193,6 +203,197 @@ fun FreefallHomeScreen(app: FreefallApp) {
             statusText = "Microphone permission needed for voice input."
             statusTone = StatusTone.ERROR
         }
+    }
+
+    suspend fun executeTaskSuspend(trimmedTask: String, speakReply: Boolean): String {
+        val axService = FreefallAccessibilityService.instance
+        if (axService == null && mode != ExecutionMode.DRY_RUN) {
+            statusText = "Enable Accessibility Service first (Step 1)."
+            statusTone = StatusTone.ERROR
+            return statusText
+        }
+
+        val frame = app.frameRing.newest()
+        val instantLines = InstantCommands.match(
+            trimmedTask,
+            frame?.width ?: 1080,
+            frame?.height ?: 2400
+        )
+
+        if (instantLines != null) {
+            if (axService == null) {
+                val msg = "Instant (dry-run): ${instantLines.joinToString("; ")}"
+                statusText = msg
+                statusTone = StatusTone.SUCCESS
+                return msg
+            }
+            app.killSwitch.reset()
+            statusText = "Running: $trimmedTask"
+            statusTone = StatusTone.RUNNING
+            axService.overlay?.updateStatus("⚡ $trimmedTask")
+            val executor = ActionExecutor(axService, mode)
+            val gate = SafetyGate(confirmationsEnabled = true)
+            val parser = LineParser(frame?.width ?: 1080, frame?.height ?: 2400)
+            val mapping = frame?.let { Mapping(it.width, it.height, it.display) }
+            val results = instantLines.flatMap { parser.feed("$it\n") } + parser.finish()
+            val outcomes = mutableListOf<String>()
+            for (res in results) {
+                if (res !is ParseResult.Parsed) continue
+                val verdict = gate.assess(res.command)
+                val approved = when (verdict.action) {
+                    VerdictAction.ALLOW -> true
+                    VerdictAction.DENY -> false
+                    VerdictAction.CONFIRM ->
+                        axService.overlay?.confirm(
+                            TelemetryLogger.redactCommand(res.command),
+                            verdict.reason
+                        ) ?: false
+                }
+                if (!approved) {
+                    outcomes.add("declined")
+                    continue
+                }
+                val exec = executor.execute(res.command, null, mapping)
+                outcomes.add(if (exec.ok) exec.via else "${exec.via}: ${exec.error}")
+            }
+            val summary = "Done: ${outcomes.joinToString("; ")}"
+            statusText = summary
+            statusTone = StatusTone.SUCCESS
+            axService.overlay?.updateStatus("Done ✅")
+            if (speakReply) voice.speakAndAwait("Done.")
+            return summary
+        }
+
+        val llmProvider = keyStore.createProvider(selectedProvider)
+        if (llmProvider == null) {
+            val msg = "Add an API key for ${selectedProvider.displayName} first (Step 2)."
+            statusText = msg
+            statusTone = StatusTone.ERROR
+            showKeyDialog = true
+            return msg
+        }
+
+        if (app.frameRing.newest() == null && !captureActive) {
+            val msg = "Start Screen Capture first (Step 1) so the AI can see your screen."
+            statusText = msg
+            statusTone = StatusTone.ERROR
+            return msg
+        }
+
+        app.killSwitch.reset()
+        liveLogs.clear()
+        axService?.overlay?.show("T1 • Planning...")
+        statusText = "Running with ${selectedProvider.displayName} ($currentModel)..."
+        statusTone = StatusTone.RUNNING
+        if (speakReply) voice.speak("Working on it.")
+
+        val runsDir = File(context.filesDir, "runs")
+        val telemetry = TelemetryLogger(runsDir, app.clock)
+        return try {
+            val executor = axService?.let { ActionExecutor(it, mode) }
+            val overlay = axService?.overlay
+            val loop = BrainLoop(
+                provider = llmProvider,
+                frameRing = app.frameRing,
+                decider = LocalDecider(),
+                config = BrainConfig(mode = mode),
+                safetyGate = SafetyGate(confirmationsEnabled = true),
+                killSwitch = app.killSwitch,
+                clock = app.clock,
+                telemetry = telemetry,
+                executeCommand = { cmd, table, mapping ->
+                    executor?.execute(cmd, table, mapping)
+                        ?: ExecResult(false, "none", "AccessibilityService not connected")
+                },
+                confirmAction = { cmd, verdict ->
+                    val isPasswordField = verdict.reason.contains("password", ignoreCase = true)
+                    val summary = TelemetryLogger.redactCommand(cmd, isPasswordField = isPasswordField)
+                    if (speakReply) voice.speak("Please confirm: $summary")
+                    overlay?.confirm(summary, verdict.reason) ?: false
+                },
+                elementTableProvider = { axService?.currentElementTable() },
+                onSay = { msg ->
+                    voice.speak(msg)
+                    scope.launch(Dispatchers.Main.immediate) {
+                        statusText = "Say: $msg"
+                        overlay?.updateStatus("💬 $msg")
+                        liveLogs.add("💬 $msg")
+                    }
+                },
+                onPoint = { pt ->
+                    val latest = app.frameRing.newest()
+                    if (latest != null && overlay != null) {
+                        val mapping = Mapping(latest.width, latest.height, latest.display)
+                        val (gx, gy) = mapping.toGlobal(pt.x.toDouble(), pt.y.toDouble())
+                        overlay.showPoint(gx, gy, pt.label)
+                    }
+                },
+                onStep = { turn, text ->
+                    val line = "T$turn • $text"
+                    overlay?.updateStatus(line)
+                    scope.launch(Dispatchers.Main.immediate) {
+                        statusText = line
+                        liveLogs.add(line)
+                        if (liveLogs.size > 40) liveLogs.removeAt(0)
+                    }
+                },
+                onActionExecuted = { cmd, exec, table, mapping ->
+                    if (exec.ok && overlay != null && mode != ExecutionMode.DRY_RUN) {
+                        when (cmd) {
+                            is ai.freefall.android.brain.Command.ElPress -> {
+                                val b = table?.get(cmd.id)?.bounds
+                                if (b != null) overlay.showPoint(b.centerX().toFloat(), b.centerY().toFloat(), "Tap #${cmd.id}", durationMs = 900L)
+                            }
+                            is ai.freefall.android.brain.Command.Click -> if (mapping != null) {
+                                val (gx, gy) = mapping.toGlobal(cmd.x.toDouble(), cmd.y.toDouble())
+                                overlay.showPoint(gx, gy, "Tap", durationMs = 900L)
+                            }
+                            else -> {}
+                        }
+                    }
+                },
+                norm1000 = selectedProvider == ProviderKind.GEMINI
+            )
+            val result = withContext(Dispatchers.Default) { loop.run(trimmedTask) }
+            statusTone = if (result.status == RunStatus.DONE) StatusTone.SUCCESS else StatusTone.ERROR
+            overlay?.updateStatus(if (result.status == RunStatus.DONE) "Done ✅" else result.status.name)
+            val finalMsg = buildString {
+                append("${result.status} (${result.turns} turns, ${result.commands} cmds)")
+                if (result.summary.isNotBlank()) append(": ${result.summary}")
+                if (result.error != null) append("\nError: ${result.error}")
+            }
+            statusText = finalMsg
+            if (speakReply) {
+                val spokenSummary = when {
+                    result.status == RunStatus.DONE && result.summary.isNotBlank() -> result.summary
+                    result.status == RunStatus.DONE -> "Done."
+                    else -> result.error ?: "Stopped with ${result.status.name}."
+                }
+                voice.speakAndAwait(spokenSummary)
+            }
+            finalMsg
+        } finally {
+            telemetry.close()
+        }
+    }
+
+    suspend fun listenOnceSuspend(): Result<String> {
+        val deferred = CompletableDeferred<Result<String>>()
+        listeningVoice = true
+        voice.startListening(
+            onResult = { spoken ->
+                listeningVoice = false
+                if (!deferred.isCompleted) deferred.complete(Result.success(spoken))
+            },
+            onError = { code ->
+                listeningVoice = false
+                if (!deferred.isCompleted) deferred.complete(Result.failure(RuntimeException("Speech error $code")))
+            },
+            onPartial = { partial ->
+                statusText = "🎙️ $partial"
+            }
+        )
+        return deferred.await()
     }
 
     Column(
@@ -396,165 +597,13 @@ fun FreefallHomeScreen(app: FreefallApp) {
                     }
 
                     Button(
-                        enabled = runningJob == null && taskText.isNotBlank(),
+                        enabled = runningJob == null && liveCallJob == null && taskText.isNotBlank(),
                         onClick = {
                             val trimmedTask = taskText.trim()
-                            val axService = FreefallAccessibilityService.instance
-                            if (axService == null && mode != ExecutionMode.DRY_RUN) {
-                                statusText = "Enable Accessibility Service first (Step 1)."
-                                statusTone = StatusTone.ERROR
-                                return@Button
-                            }
-
-                            val frame = app.frameRing.newest()
-                            val instantLines = InstantCommands.match(
-                                trimmedTask,
-                                frame?.width ?: 1080,
-                                frame?.height ?: 2400
-                            )
-
-                            if (instantLines != null) {
-                                if (axService == null) {
-                                    statusText = "Instant (dry-run): ${instantLines.joinToString("; ")}"
-                                    statusTone = StatusTone.SUCCESS
-                                    return@Button
-                                }
-                                runningJob = scope.launch {
-                                    try {
-                                        app.killSwitch.reset()
-                                        statusText = "Running instant command..."
-                                        statusTone = StatusTone.RUNNING
-                                        val executor = ActionExecutor(axService, mode)
-                                        val gate = SafetyGate(confirmationsEnabled = true)
-                                        val parser = LineParser(frame?.width ?: 1080, frame?.height ?: 2400)
-                                        val mapping = frame?.let { Mapping(it.width, it.height, it.display) }
-                                        val results = instantLines.flatMap { parser.feed("$it\n") } + parser.finish()
-                                        val outcomes = mutableListOf<String>()
-                                        for (res in results) {
-                                            if (res !is ParseResult.Parsed) continue
-                                            val verdict = gate.assess(res.command)
-                                            val approved = when (verdict.action) {
-                                                VerdictAction.ALLOW -> true
-                                                VerdictAction.DENY -> false
-                                                VerdictAction.CONFIRM ->
-                                                    axService.overlay?.confirm(
-                                                        TelemetryLogger.redactCommand(res.command),
-                                                        verdict.reason
-                                                    ) ?: false
-                                            }
-                                            if (!approved) {
-                                                outcomes.add("declined: ${TelemetryLogger.redactCommand(res.command)}")
-                                                continue
-                                            }
-                                            val exec = executor.execute(res.command, null, mapping)
-                                            outcomes.add(if (exec.ok) exec.via else "${exec.via}: ${exec.error}")
-                                        }
-                                        statusText = "Done: ${outcomes.joinToString("; ")}"
-                                        statusTone = StatusTone.SUCCESS
-                                    } finally {
-                                        runningJob = null
-                                    }
-                                }
-                                return@Button
-                            }
-
-                            val llmProvider = keyStore.createProvider(selectedProvider)
-                            if (llmProvider == null) {
-                                statusText = "Add an API key for ${selectedProvider.displayName} first (Step 2)."
-                                statusTone = StatusTone.ERROR
-                                showKeyDialog = true
-                                return@Button
-                            }
-
-                            if (app.frameRing.newest() == null && !captureActive) {
-                                statusText = "Start Screen Capture first (Step 1) so the AI can see your screen."
-                                statusTone = StatusTone.ERROR
-                                return@Button
-                            }
-
-                            app.killSwitch.reset()
-                            liveLogs.clear()
-                            axService?.overlay?.show("T1 • Starting...")
-                            statusText = "Running with ${selectedProvider.displayName} ($currentModel)..."
-                            statusTone = StatusTone.RUNNING
-
                             runningJob = scope.launch {
-                                val runsDir = File(context.filesDir, "runs")
-                                val telemetry = TelemetryLogger(runsDir, app.clock)
                                 try {
-                                    val executor = axService?.let { ActionExecutor(it, mode) }
-                                    val overlay = axService?.overlay
-                                    val loop = BrainLoop(
-                                        provider = llmProvider,
-                                        frameRing = app.frameRing,
-                                        decider = LocalDecider(),
-                                        config = BrainConfig(mode = mode),
-                                        safetyGate = SafetyGate(confirmationsEnabled = true),
-                                        killSwitch = app.killSwitch,
-                                        clock = app.clock,
-                                        telemetry = telemetry,
-                                        executeCommand = { cmd, table, mapping ->
-                                            executor?.execute(cmd, table, mapping)
-                                                ?: ExecResult(false, "none", "AccessibilityService not connected")
-                                        },
-                                        confirmAction = { cmd, verdict ->
-                                            val isPasswordField = verdict.reason.contains("password", ignoreCase = true)
-                                            val summary = TelemetryLogger.redactCommand(cmd, isPasswordField = isPasswordField)
-                                            overlay?.confirm(summary, verdict.reason) ?: false
-                                        },
-                                        elementTableProvider = { axService?.currentElementTable() },
-                                        onSay = { msg ->
-                                            voice.speak(msg)
-                                            scope.launch(Dispatchers.Main.immediate) {
-                                                statusText = "Say: $msg"
-                                                overlay?.updateStatus("💬 $msg")
-                                                liveLogs.add("💬 $msg")
-                                            }
-                                        },
-                                        onPoint = { pt ->
-                                            val latest = app.frameRing.newest()
-                                            if (latest != null && overlay != null) {
-                                                val mapping = Mapping(latest.width, latest.height, latest.display)
-                                                val (gx, gy) = mapping.toGlobal(pt.x.toDouble(), pt.y.toDouble())
-                                                overlay.showPoint(gx, gy, pt.label)
-                                            }
-                                        },
-                                        onStep = { turn, text ->
-                                            val line = "T$turn • $text"
-                                            overlay?.updateStatus(line)
-                                            scope.launch(Dispatchers.Main.immediate) {
-                                                statusText = line
-                                                liveLogs.add(line)
-                                                if (liveLogs.size > 40) liveLogs.removeAt(0)
-                                            }
-                                        },
-                                        onActionExecuted = { cmd, exec, table, mapping ->
-                                            if (exec.ok && overlay != null && mode != ExecutionMode.DRY_RUN) {
-                                                when (cmd) {
-                                                    is ai.freefall.android.brain.Command.ElPress -> {
-                                                        val b = table?.get(cmd.id)?.bounds
-                                                        if (b != null) overlay.showPoint(b.centerX().toFloat(), b.centerY().toFloat(), "Tap #${cmd.id}", durationMs = 900L)
-                                                    }
-                                                    is ai.freefall.android.brain.Command.Click -> if (mapping != null) {
-                                                        val (gx, gy) = mapping.toGlobal(cmd.x.toDouble(), cmd.y.toDouble())
-                                                        overlay.showPoint(gx, gy, "Tap", durationMs = 900L)
-                                                    }
-                                                    else -> {}
-                                                }
-                                            }
-                                        },
-                                        norm1000 = selectedProvider == ProviderKind.GEMINI
-                                    )
-                                    val result = withContext(Dispatchers.Default) { loop.run(trimmedTask) }
-                                    statusTone = if (result.status == RunStatus.DONE) StatusTone.SUCCESS else StatusTone.ERROR
-                                    overlay?.updateStatus(if (result.status == RunStatus.DONE) "Done ✅" else result.status.name)
-                                    statusText = buildString {
-                                        append("${result.status} (${result.turns} turns, ${result.commands} cmds)")
-                                        if (result.summary.isNotBlank()) append(": ${result.summary}")
-                                        if (result.error != null) append("\nError: ${result.error}")
-                                    }
+                                    executeTaskSuspend(trimmedTask, speakReply = true)
                                 } finally {
-                                    telemetry.close()
                                     runningJob = null
                                 }
                             }
@@ -563,6 +612,70 @@ fun FreefallHomeScreen(app: FreefallApp) {
                     ) {
                         Text(if (runningJob == null) "Run Task" else "Running...")
                     }
+                }
+
+                Button(
+                    enabled = runningJob == null,
+                    onClick = {
+                        if (liveCallJob != null) {
+                            liveCallJob?.cancel()
+                            liveCallJob = null
+                            listeningVoice = false
+                            voice.stopListening()
+                            voice.stopSpeaking()
+                            FreefallAccessibilityService.instance?.overlay?.updateStatus("Call ended")
+                            statusText = "Live Voice Call ended."
+                            statusTone = StatusTone.NEUTRAL
+                            return@Button
+                        }
+                        val granted = ContextCompat.checkSelfPermission(
+                            context,
+                            Manifest.permission.RECORD_AUDIO
+                        ) == PackageManager.PERMISSION_GRANTED
+                        if (!granted) {
+                            audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                            return@Button
+                        }
+                        app.killSwitch.reset()
+                        FreefallAccessibilityService.instance?.overlay?.show("🎙️ Live Call")
+                        liveCallJob = scope.launch {
+                            try {
+                                statusText = "🎙️ Live Call started. Speak your command..."
+                                statusTone = StatusTone.RUNNING
+                                voice.speakAndAwait("Freefall live. What should I do?")
+                                while (isActive && !app.killSwitch.stopped) {
+                                    FreefallAccessibilityService.instance?.overlay?.updateStatus("🎙️ Listening...")
+                                    statusText = "🎙️ Listening for command..."
+                                    statusTone = StatusTone.RUNNING
+                                    val heard = listenOnceSuspend()
+                                    val spoken = heard.getOrNull()?.trim().orEmpty()
+                                    if (spoken.isEmpty()) {
+                                        delay(350)
+                                        continue
+                                    }
+                                    taskText = spoken
+                                    liveLogs.add("🗣️ You: $spoken")
+                                    if (spoken.lowercase() in setOf("stop", "cancel", "end call", "stop freefall", "exit")) {
+                                        voice.speakAndAwait("Stopping live call.")
+                                        break
+                                    }
+                                    executeTaskSuspend(spoken, speakReply = true)
+                                    delay(300)
+                                }
+                            } finally {
+                                listeningVoice = false
+                                voice.stopListening()
+                                liveCallJob = null
+                                FreefallAccessibilityService.instance?.overlay?.updateStatus("Ready")
+                            }
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = if (liveCallJob != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.tertiary
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(if (liveCallJob != null) "End Live Voice Call" else "Start Live Voice Call (Coworker Mode)")
                 }
             }
         }
