@@ -77,6 +77,8 @@ import ai.freefall.android.control.Mapping
 import ai.freefall.android.providers.AnthropicProvider
 import ai.freefall.android.providers.GeminiProvider
 import ai.freefall.android.providers.LocalDecider
+import ai.freefall.android.providers.ModelCatalog
+import ai.freefall.android.providers.OpenAiCompatibleProvider
 import ai.freefall.android.providers.OpenAiResponsesProvider
 import ai.freefall.android.providers.OpenRouterProvider
 import ai.freefall.android.safety.SafetyGate
@@ -767,7 +769,15 @@ private fun modelPresets(provider: ProviderKind): List<String> = when (provider)
     ProviderKind.GEMINI -> listOf("gemini-2.5-flash", "gemini-2.5-pro")
     ProviderKind.ANTHROPIC -> listOf("claude-sonnet-4-20250514", "claude-3-7-sonnet-20250219")
     ProviderKind.OPENROUTER -> listOf("google/gemini-2.5-flash", "openai/gpt-4o-mini", "anthropic/claude-sonnet-4")
+    ProviderKind.CUSTOM -> listOf("gpt-4o-mini", "claude-sonnet-4-20250514", "gemini-2.5-flash")
 }
+
+private fun endpointPresets(): List<Pair<String, String>> = listOf(
+    "OpenCode" to OpenAiCompatibleProvider.OPENCODE_BASE_URL,
+    "Kilo" to OpenAiCompatibleProvider.KILO_BASE_URL,
+    "Groq" to "https://api.groq.com/openai/v1",
+    "Ollama" to "http://127.0.0.1:11434/v1"
+)
 
 @Composable
 private fun ProviderKeyDialog(
@@ -784,8 +794,17 @@ private fun ProviderKeyDialog(
     var apiKeyInput by remember { mutableStateOf("") }
     var showKey by remember { mutableStateOf(false) }
     var modelInput by remember { mutableStateOf(initialModel) }
-    var baseUrlInput by remember { mutableStateOf(initialBaseUrl) }
+    var baseUrlInput by remember {
+        mutableStateOf(
+            if (initialBaseUrl.isNotBlank()) initialBaseUrl
+            else if (provider == ProviderKind.CUSTOM) provider.defaultBaseUrl
+            else ""
+        )
+    }
     var testing by remember { mutableStateOf(false) }
+    var fetchingModels by remember { mutableStateOf(false) }
+    var detectedModels by remember { mutableStateOf<List<String>>(emptyList()) }
+    var modelFilter by remember { mutableStateOf("") }
     var testResult by remember { mutableStateOf<String?>(null) }
 
     AlertDialog(
@@ -796,13 +815,43 @@ private fun ProviderKeyDialog(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                if (provider == ProviderKind.CUSTOM) {
+                    Text("Endpoint Presets (OpenCode / Kilo / Any)", style = MaterialTheme.typography.labelMedium)
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        endpointPresets().forEach { (label, url) ->
+                            AssistChip(
+                                onClick = {
+                                    baseUrlInput = url
+                                    detectedModels = emptyList()
+                                },
+                                label = { Text(label) }
+                            )
+                        }
+                    }
+                }
+
+                OutlinedTextField(
+                    value = baseUrlInput,
+                    onValueChange = { baseUrlInput = it },
+                    label = { Text(if (provider == ProviderKind.CUSTOM) "Endpoint Base URL" else "Base URL (optional)") },
+                    placeholder = { Text(provider.defaultBaseUrl) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
                 OutlinedTextField(
                     value = apiKeyInput,
                     onValueChange = { apiKeyInput = it },
                     label = {
                         Text(
-                            if (hasExistingKey) "API Key (leave blank to keep saved)"
-                            else "Paste ${provider.displayName} API Key"
+                            when {
+                                hasExistingKey -> "API Key (leave blank to keep saved)"
+                                provider == ProviderKind.CUSTOM -> "API Key (optional for local)"
+                                else -> "Paste ${provider.displayName} API Key"
+                            }
                         )
                     },
                     visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
@@ -815,10 +864,68 @@ private fun ProviderKeyDialog(
                     modifier = Modifier.fillMaxWidth()
                 )
 
+                OutlinedButton(
+                    enabled = !fetchingModels,
+                    onClick = {
+                        val effectiveKey = apiKeyInput.trim().ifEmpty { storedKey?.trim().orEmpty() }
+                        val effectiveUrl = baseUrlInput.trim().ifEmpty { provider.defaultBaseUrl }
+                        fetchingModels = true
+                        testResult = "Detecting models from $effectiveUrl..."
+                        scope.launch {
+                            runCatching {
+                                ModelCatalog.fetchModels(provider, effectiveKey, effectiveUrl)
+                            }.onSuccess { list ->
+                                detectedModels = list
+                                if (list.isNotEmpty() && modelInput.trim() !in list) {
+                                    modelInput = list.first()
+                                }
+                                testResult = if (list.isEmpty()) {
+                                    "Connected, but endpoint returned 0 models. Enter model manually."
+                                } else {
+                                    "✅ Detected ${list.size} models. Tap one below to select!"
+                                }
+                            }.onFailure { e ->
+                                testResult = "❌ Model detect failed: ${e.message ?: e::class.java.simpleName}"
+                            }
+                            fetchingModels = false
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(if (fetchingModels) "Detecting Models..." else "Auto-Detect Models")
+                }
+
+                if (detectedModels.isNotEmpty()) {
+                    if (detectedModels.size > 6) {
+                        OutlinedTextField(
+                            value = modelFilter,
+                            onValueChange = { modelFilter = it },
+                            label = { Text("Search ${detectedModels.size} models") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                    val filtered = detectedModels.filter {
+                        modelFilter.isBlank() || it.contains(modelFilter.trim(), ignoreCase = true)
+                    }.take(30)
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        filtered.forEach { m ->
+                            FilterChip(
+                                selected = modelInput.trim() == m,
+                                onClick = { modelInput = m },
+                                label = { Text(m) }
+                            )
+                        }
+                    }
+                }
+
                 OutlinedTextField(
                     value = modelInput,
                     onValueChange = { modelInput = it },
-                    label = { Text("Model") },
+                    label = { Text("Selected Model") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -835,25 +942,16 @@ private fun ProviderKeyDialog(
                     }
                 }
 
-                OutlinedTextField(
-                    value = baseUrlInput,
-                    onValueChange = { baseUrlInput = it },
-                    label = { Text("Base URL (optional)") },
-                    placeholder = { Text("Leave blank for official ${provider.displayName} URL") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-
                 OutlinedButton(
                     enabled = !testing,
                     onClick = {
                         val effectiveKey = apiKeyInput.trim().ifEmpty { storedKey?.trim().orEmpty() }
-                        if (effectiveKey.isEmpty()) {
+                        val effectiveUrl = baseUrlInput.trim().trimEnd('/').ifEmpty { provider.defaultBaseUrl }
+                        if (effectiveKey.isEmpty() && provider != ProviderKind.CUSTOM) {
                             testResult = "❌ Enter an API key first."
                             return@OutlinedButton
                         }
                         val effectiveModel = modelInput.trim().ifEmpty { provider.defaultModel }
-                        val effectiveUrl = baseUrlInput.trim().trimEnd('/')
                         testing = true
                         testResult = "Testing connection..."
                         scope.launch {
@@ -863,22 +961,28 @@ private fun ProviderKeyDialog(
                                         ProviderKind.OPENAI -> OpenAiResponsesProvider(
                                             apiKey = effectiveKey,
                                             model = effectiveModel,
-                                            baseUrl = effectiveUrl.ifEmpty { OpenAiResponsesProvider.DEFAULT_BASE_URL }
+                                            baseUrl = effectiveUrl
                                         )
                                         ProviderKind.ANTHROPIC -> AnthropicProvider(
                                             apiKey = effectiveKey,
                                             model = effectiveModel,
-                                            baseUrl = effectiveUrl.ifEmpty { AnthropicProvider.DEFAULT_BASE_URL }
+                                            baseUrl = effectiveUrl
                                         )
                                         ProviderKind.GEMINI -> GeminiProvider(
                                             apiKey = effectiveKey,
                                             model = effectiveModel,
-                                            baseUrl = effectiveUrl.ifEmpty { GeminiProvider.DEFAULT_BASE_URL }
+                                            baseUrl = effectiveUrl
                                         )
                                         ProviderKind.OPENROUTER -> OpenRouterProvider(
                                             apiKey = effectiveKey,
                                             model = effectiveModel,
-                                            baseUrl = effectiveUrl.ifEmpty { OpenRouterProvider.DEFAULT_BASE_URL }
+                                            baseUrl = effectiveUrl
+                                        )
+                                        ProviderKind.CUSTOM -> OpenAiCompatibleProvider(
+                                            apiKey = effectiveKey,
+                                            model = effectiveModel,
+                                            baseUrl = effectiveUrl,
+                                            label = "custom"
                                         )
                                     }
                                     val reply = StringBuilder()

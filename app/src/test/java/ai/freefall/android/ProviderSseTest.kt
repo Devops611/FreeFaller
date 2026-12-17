@@ -2,9 +2,12 @@ package ai.freefall.android
 
 import ai.freefall.android.providers.AnthropicProvider
 import ai.freefall.android.providers.GeminiProvider
+import ai.freefall.android.providers.ModelCatalog
+import ai.freefall.android.providers.OpenAiCompatibleProvider
 import ai.freefall.android.providers.OpenAiResponsesProvider
 import ai.freefall.android.providers.OpenRouterProvider
 import ai.freefall.android.providers.ProviderException
+import ai.freefall.android.storage.ProviderKind
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import okhttp3.mockwebserver.MockResponse
@@ -133,6 +136,38 @@ class ProviderSseTest {
             val msg = thrown?.message.orEmpty()
             assertTrue(msg.contains("401"))
             assertFalse(msg.contains(secretKey))
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun openAiCompatibleAndModelCatalogWorkOverMockServer() = runBlocking {
+        val server = MockWebServer()
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setHeader("Content-Type", "application/json")
+                .setBody("{\"data\":[{\"id\":\"z-model\"},{\"id\":\"a-model\"}]}")
+        )
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setHeader("Content-Type", "text/event-stream")
+                .setBody(
+                    "data: {\"choices\":[{\"delta\":{\"content\":\"done \\\"ok\\\"\\n\"}}]}\n\n" +
+                        "data: [DONE]\n\n"
+                )
+        )
+        server.start()
+        try {
+            val base = server.url("/zen/v1").toString().trimEnd('/')
+            val models = ModelCatalog.fetchModels(ProviderKind.CUSTOM, "kilo-key", base)
+            assertEquals(listOf("a-model", "z-model"), models)
+
+            val provider = OpenAiCompatibleProvider(apiKey = "kilo-key", model = models.first(), baseUrl = base)
+            val chunks = provider.stream("sys", "ctx", emptyList()).toList()
+            assertEquals(listOf("done \"ok\"\n"), chunks)
         } finally {
             server.shutdown()
         }

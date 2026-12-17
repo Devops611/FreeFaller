@@ -7,18 +7,21 @@ import androidx.security.crypto.MasterKey
 import ai.freefall.android.providers.AnthropicProvider
 import ai.freefall.android.providers.GeminiProvider
 import ai.freefall.android.providers.LlmProvider
+import ai.freefall.android.providers.OpenAiCompatibleProvider
 import ai.freefall.android.providers.OpenAiResponsesProvider
 import ai.freefall.android.providers.OpenRouterProvider
 
 enum class ProviderKind(
     val id: String,
     val displayName: String,
-    val defaultModel: String
+    val defaultModel: String,
+    val defaultBaseUrl: String
 ) {
-    OPENAI("openai", "OpenAI", OpenAiResponsesProvider.DEFAULT_MODEL),
-    ANTHROPIC("anthropic", "Anthropic", AnthropicProvider.DEFAULT_MODEL),
-    GEMINI("gemini", "Gemini", GeminiProvider.DEFAULT_MODEL),
-    OPENROUTER("openrouter", "OpenRouter", OpenRouterProvider.DEFAULT_MODEL);
+    OPENAI("openai", "OpenAI", OpenAiResponsesProvider.DEFAULT_MODEL, OpenAiResponsesProvider.DEFAULT_BASE_URL),
+    ANTHROPIC("anthropic", "Anthropic", AnthropicProvider.DEFAULT_MODEL, AnthropicProvider.DEFAULT_BASE_URL),
+    GEMINI("gemini", "Gemini", GeminiProvider.DEFAULT_MODEL, GeminiProvider.DEFAULT_BASE_URL),
+    OPENROUTER("openrouter", "OpenRouter", OpenRouterProvider.DEFAULT_MODEL, OpenRouterProvider.DEFAULT_BASE_URL),
+    CUSTOM("custom", "OpenCode / Kilo / Custom", OpenAiCompatibleProvider.DEFAULT_MODEL, OpenAiCompatibleProvider.DEFAULT_BASE_URL);
 
     companion object {
         fun fromId(id: String?): ProviderKind =
@@ -46,29 +49,36 @@ interface KeyStorage {
 
     fun createProvider(provider: ProviderKind = getSelectedProvider()): LlmProvider? {
         val key = getApiKey(provider)?.trim().orEmpty()
-        if (key.isEmpty()) return null
+        val baseUrl = getBaseUrl(provider)?.trim()?.takeIf { it.isNotEmpty() } ?: provider.defaultBaseUrl
+        if (key.isEmpty() && provider != ProviderKind.CUSTOM) return null
+        if (provider == ProviderKind.CUSTOM && key.isEmpty() && getBaseUrl(provider).isNullOrBlank()) return null
         val model = getModel(provider)
-        val baseUrl = getBaseUrl(provider)?.trim()?.takeIf { it.isNotEmpty() }
         return when (provider) {
             ProviderKind.OPENAI -> OpenAiResponsesProvider(
                 apiKey = key,
                 model = model,
-                baseUrl = baseUrl ?: OpenAiResponsesProvider.DEFAULT_BASE_URL
+                baseUrl = baseUrl
             )
             ProviderKind.ANTHROPIC -> AnthropicProvider(
                 apiKey = key,
                 model = model,
-                baseUrl = baseUrl ?: AnthropicProvider.DEFAULT_BASE_URL
+                baseUrl = baseUrl
             )
             ProviderKind.GEMINI -> GeminiProvider(
                 apiKey = key,
                 model = model,
-                baseUrl = baseUrl ?: GeminiProvider.DEFAULT_BASE_URL
+                baseUrl = baseUrl
             )
             ProviderKind.OPENROUTER -> OpenRouterProvider(
                 apiKey = key,
                 model = model,
-                baseUrl = baseUrl ?: OpenRouterProvider.DEFAULT_BASE_URL
+                baseUrl = baseUrl
+            )
+            ProviderKind.CUSTOM -> OpenAiCompatibleProvider(
+                apiKey = key,
+                model = model,
+                baseUrl = baseUrl,
+                label = "custom"
             )
         }
     }
