@@ -41,7 +41,20 @@ class FreefallAccessibilityService : AccessibilityService() {
         super.onDestroy()
     }
 
-    fun currentElementTable(): ElementTable = ElementTable.build(rootInActiveWindow)
+    fun currentElementTable(): ElementTable {
+        val roots = linkedSetOf<android.view.accessibility.AccessibilityNodeInfo>()
+        rootInActiveWindow?.let(roots::add)
+        runCatching {
+            windows?.forEach { w ->
+                if (w.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION ||
+                    w.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_SYSTEM
+                ) {
+                    w.root?.let(roots::add)
+                }
+            }
+        }
+        return ElementTable.buildFromRoots(roots.toList())
+    }
 
     companion object {
         @Volatile

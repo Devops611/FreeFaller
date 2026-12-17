@@ -9,6 +9,7 @@ import ai.freefall.android.providers.OpenAiCompatibleProvider
 import ai.freefall.android.providers.OpenAiResponsesProvider
 import ai.freefall.android.providers.OpenRouterProvider
 import ai.freefall.android.providers.ProviderException
+import ai.freefall.android.providers.RemoteBrainWsClient
 import ai.freefall.android.storage.InMemoryKeyStorage
 import ai.freefall.android.storage.ProviderKind
 import ai.freefall.android.storage.ProviderProfile
@@ -222,5 +223,9 @@ class ProviderSseTest {
         store.saveProfile(ProviderProfile(id = "p2", label = "Gem", kindId = "gemini", model = "gemini-2.5-flash", apiKey = "k2"))
         store.setActiveProfileId("p1")
         assertTrue(store.createFailoverProvider() is FailoverProvider)
+
+        val encoded = RemoteBrainWsClient.encodeMediaFrame(kind = 1, ts = 1.5, seq = 42, payload = byteArrayOf(9, 8, 7))
+        assertEquals(16, encoded.size)
+        assertEquals(1.toByte(), encoded[0])
     }
 }

@@ -230,9 +230,14 @@ class OverlayController(
 
             val hideTask = Runnable { hideCursorLocked() }
             hideCursorRunnable = hideTask
-            mainHandler.postDelayed(hideTask, durationMs + 1800L)
+            mainHandler.postDelayed(hideTask, durationMs + 4500L)
         }
         arrived.await()
+    }
+
+    suspend fun animateDrag(x1: Float, y1: Float, x2: Float, y2: Float) {
+        animateCursorTo(x1, y1, clickRipple = false, durationMs = 180L)
+        animateCursorTo(x2, y2, clickRipple = true, durationMs = 240L)
     }
 
     /**

@@ -23,11 +23,19 @@ object SecureFieldMask {
     fun check(mapping: Mapping): Verdict {
         val ax = FreefallAccessibilityService.instance
             ?: return Verdict.Hold("AccessibilityService is not connected")
-        val root = ax.rootInActiveWindow
-            ?: return Verdict.Hold("Active window unavailable to Accessibility")
+
+        val roots = linkedSetOf<AccessibilityNodeInfo>()
+        ax.rootInActiveWindow?.let(roots::add)
+        runCatching {
+            ax.windows?.forEach { win ->
+                win.root?.let(roots::add)
+            }
+        }
 
         val passwordRects = mutableListOf<Rect>()
-        collectPasswordRects(root, mapping, passwordRects)
+        for (root in roots) {
+            collectPasswordRects(root, mapping, passwordRects)
+        }
         return Verdict.Mask(passwordRects)
     }
 

@@ -77,6 +77,7 @@ import ai.freefall.android.control.ActionExecutor
 import ai.freefall.android.control.ExecResult
 import ai.freefall.android.control.FreefallAccessibilityService
 import ai.freefall.android.control.Mapping
+import ai.freefall.android.overlay.OverlayController
 import ai.freefall.android.providers.AnthropicProvider
 import ai.freefall.android.providers.GeminiProvider
 import ai.freefall.android.providers.LocalDecider
@@ -241,6 +242,59 @@ fun FreefallHomeScreen(app: FreefallApp) {
         }
     }
 
+    suspend fun animateCursorForCommand(
+        overlay: OverlayController?,
+        cmd: ai.freefall.android.brain.Command,
+        table: ai.freefall.android.control.ElementTable?,
+        mapping: Mapping?
+    ) {
+        if (overlay == null || mode == ExecutionMode.DRY_RUN || mode == ExecutionMode.GUIDE) return
+        val dm = context.resources.displayMetrics
+        val wPx = dm.widthPixels.toFloat()
+        val hPx = dm.heightPixels.toFloat()
+        when (cmd) {
+            is ai.freefall.android.brain.Command.ElPress -> {
+                val b = table?.get(cmd.id)?.bounds
+                if (b != null) overlay.animateCursorTo(b.centerX().toFloat(), b.centerY().toFloat(), clickRipple = true)
+            }
+            is ai.freefall.android.brain.Command.ElFocus -> {
+                val b = table?.get(cmd.id)?.bounds
+                if (b != null) overlay.animateCursorTo(b.centerX().toFloat(), b.centerY().toFloat(), clickRipple = true)
+            }
+            is ai.freefall.android.brain.Command.ElType -> {
+                val b = table?.get(cmd.id)?.bounds
+                if (b != null) overlay.animateCursorTo(b.centerX().toFloat(), b.centerY().toFloat(), clickRipple = true)
+            }
+            is ai.freefall.android.brain.Command.Click -> {
+                val pt = mapping?.toGlobal(cmd.x.toDouble(), cmd.y.toDouble())
+                if (pt != null) overlay.animateCursorTo(pt.first, pt.second, clickRipple = true)
+            }
+            is ai.freefall.android.brain.Command.Drag -> {
+                val p1 = mapping?.toGlobal(cmd.x1.toDouble(), cmd.y1.toDouble())
+                val p2 = mapping?.toGlobal(cmd.x2.toDouble(), cmd.y2.toDouble())
+                if (p1 != null && p2 != null) overlay.animateDrag(p1.first, p1.second, p2.first, p2.second)
+            }
+            is ai.freefall.android.brain.Command.Scroll -> {
+                val p1 = mapping?.toGlobal(cmd.x.toDouble(), cmd.y.toDouble())
+                val p2 = mapping?.toGlobal((cmd.x + cmd.dx).toDouble(), (cmd.y + cmd.dy).toDouble())
+                if (p1 != null && p2 != null) overlay.animateDrag(p1.first, p1.second, p2.first, p2.second)
+                else overlay.animateDrag(wPx / 2f, hPx * 0.65f, wPx / 2f, hPx * 0.35f)
+            }
+            is ai.freefall.android.brain.Command.Press -> {
+                val x = when (cmd.keys.singleOrNull()) {
+                    "back" -> wPx * 0.25f
+                    "recents" -> wPx * 0.75f
+                    else -> wPx * 0.50f
+                }
+                overlay.animateCursorTo(x, hPx * 0.94f, clickRipple = true, durationMs = 180L)
+            }
+            is ai.freefall.android.brain.Command.Open -> {
+                overlay.animateCursorTo(wPx * 0.5f, hPx * 0.45f, clickRipple = true, durationMs = 180L)
+            }
+            else -> {}
+        }
+    }
+
     suspend fun executeTaskSuspend(trimmedTask: String, speakReply: Boolean): String {
         val axService = FreefallAccessibilityService.instance
         if (axService == null && mode != ExecutionMode.DRY_RUN) {
@@ -289,6 +343,7 @@ fun FreefallHomeScreen(app: FreefallApp) {
                     outcomes.add("declined")
                     continue
                 }
+                animateCursorForCommand(axService.overlay, res.command, null, mapping)
                 val exec = executor.execute(res.command, null, mapping)
                 outcomes.add(if (exec.ok) exec.via else "${exec.via}: ${exec.error}")
             }
@@ -347,26 +402,7 @@ fun FreefallHomeScreen(app: FreefallApp) {
                 clock = app.clock,
                 telemetry = telemetry,
                 executeCommand = { cmd, table, mapping ->
-                    if (overlay != null && mode != ExecutionMode.DRY_RUN && mode != ExecutionMode.GUIDE) {
-                        val targetPt: Pair<Float, Float>? = when (cmd) {
-                            is ai.freefall.android.brain.Command.ElPress ->
-                                table?.get(cmd.id)?.bounds?.let { it.centerX().toFloat() to it.centerY().toFloat() }
-                            is ai.freefall.android.brain.Command.ElFocus ->
-                                table?.get(cmd.id)?.bounds?.let { it.centerX().toFloat() to it.centerY().toFloat() }
-                            is ai.freefall.android.brain.Command.ElType ->
-                                table?.get(cmd.id)?.bounds?.let { it.centerX().toFloat() to it.centerY().toFloat() }
-                            is ai.freefall.android.brain.Command.Click ->
-                                mapping?.toGlobal(cmd.x.toDouble(), cmd.y.toDouble())
-                            is ai.freefall.android.brain.Command.Drag ->
-                                mapping?.toGlobal(cmd.x1.toDouble(), cmd.y1.toDouble())
-                            is ai.freefall.android.brain.Command.Scroll ->
-                                mapping?.toGlobal(cmd.x.toDouble(), cmd.y.toDouble())
-                            else -> null
-                        }
-                        if (targetPt != null) {
-                            overlay.animateCursorTo(targetPt.first, targetPt.second, clickRipple = true)
-                        }
-                    }
+                    animateCursorForCommand(overlay, cmd, table, mapping)
                     executor?.execute(cmd, table, mapping)
                         ?: ExecResult(false, "none", "AccessibilityService not connected")
                 },
