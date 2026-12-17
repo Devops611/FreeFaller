@@ -42,6 +42,8 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.ui.graphics.Color
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -98,11 +100,31 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import java.io.File
 
+private val MobOperatorDarkColors = darkColorScheme(
+    primary = Color(0xFF00E5FF),
+    onPrimary = Color(0xFF04131A),
+    primaryContainer = Color(0xFF0F3B36),
+    onPrimaryContainer = Color(0xFFA7F3D0),
+    secondary = Color(0xFF10B981),
+    secondaryContainer = Color(0xFF13223F),
+    onSecondaryContainer = Color(0xFFD6E4FF),
+    tertiary = Color(0xFF38BDF8),
+    background = Color(0xFF0B1020),
+    onBackground = Color(0xFFEAF0FA),
+    surface = Color(0xFF121A2E),
+    onSurface = Color(0xFFEAF0FA),
+    surfaceVariant = Color(0xFF19233C),
+    onSurfaceVariant = Color(0xFFB5C2DC),
+    error = Color(0xFFEF4444),
+    errorContainer = Color(0xFF45121B),
+    onErrorContainer = Color(0xFFFECACA)
+)
+
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
-            MaterialTheme {
+            MaterialTheme(colorScheme = MobOperatorDarkColors) {
                 Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
                     FreefallHomeScreen(application as FreefallApp)
                 }
@@ -415,7 +437,7 @@ fun FreefallHomeScreen(app: FreefallApp) {
     ) {
         val setupReady = axConnected && captureActive && (hasKey || selectedProvider == ProviderKind.CUSTOM)
 
-        // Header + Setup Toggle
+        // Header + Control Telemetry Bar
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -423,11 +445,11 @@ fun FreefallHomeScreen(app: FreefallApp) {
         ) {
             Column {
                 Text("MobOperator", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-                Text("moboperator.com • Visual AI Coworker", style = MaterialTheme.typography.bodySmall)
+                Text("moboperator.com • Coworker Control Panel", style = MaterialTheme.typography.bodySmall)
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 OutlinedButton(onClick = { setupExpanded = !setupExpanded }) {
-                    Text(if (setupReady) "⚙️ Setup ✅" else "⚙️ Setup ⚠️")
+                    Text(if (setupReady) "⚙️ Panel" else "⚙️ Setup")
                 }
                 if (captureActive || runningJob != null || liveCallJob != null) {
                     Button(
@@ -441,6 +463,32 @@ fun FreefallHomeScreen(app: FreefallApp) {
                         Text("STOP")
                     }
                 }
+            }
+        }
+
+        // System Health Telemetry Strip (AX / CAP / API / MODE)
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                val apiOk = hasKey || selectedProvider == ProviderKind.CUSTOM
+                Text(
+                    "AX ${if (axConnected) "●" else "○"}  •  CAP ${if (captureActive) "●" else "○"}  •  API ${if (apiOk) "●" else "○"}",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (setupReady) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primary
+                )
+                Text(
+                    "${modeLabel(mode)} • $currentModel",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
         }
 
@@ -736,9 +784,19 @@ fun FreefallHomeScreen(app: FreefallApp) {
         }
         if (liveLogs.isNotEmpty()) {
             ElevatedCard(modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text("Live Agent Feed", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                    liveLogs.takeLast(12).forEach { entry ->
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Live Coworker Feed", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                        TextButton(onClick = { liveLogs.clear() }) {
+                            Text("Clear")
+                        }
+                    }
+                    HorizontalDivider()
+                    liveLogs.takeLast(14).forEach { entry ->
                         Text(entry, style = MaterialTheme.typography.bodySmall)
                     }
                 }
