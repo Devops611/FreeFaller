@@ -87,6 +87,10 @@ import ai.freefall.android.providers.OpenAiResponsesProvider
 import ai.freefall.android.providers.OpenRouterProvider
 import ai.freefall.android.safety.SafetyGate
 import ai.freefall.android.safety.VerdictAction
+import ai.freefall.android.skills.CoworkerSkill
+import ai.freefall.android.skills.RecordedStep
+import ai.freefall.android.skills.SkillCategory
+import ai.freefall.android.skills.SkillStore
 import ai.freefall.android.storage.KeyStore
 import ai.freefall.android.storage.ProviderKind
 import ai.freefall.android.storage.ProviderProfile
@@ -143,6 +147,7 @@ fun FreefallHomeScreen(app: FreefallApp) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val keyStore = remember(context) { KeyStore(context) }
+    val skillStore = remember(context) { SkillStore(context) }
     val voice = remember(context) { VoiceController(context).apply { initTts() } }
 
     DisposableEffect(voice) {
@@ -162,6 +167,11 @@ fun FreefallHomeScreen(app: FreefallApp) {
     var mode by remember { mutableStateOf(ExecutionMode.BACKGROUND) }
     var selectedLang by remember { mutableStateOf(keyStore.getLanguage()) }
     var setupExpanded by remember { mutableStateOf(false) }
+    var selectedCategory by remember { mutableStateOf(SkillCategory.ALL) }
+    var customSkills by remember { mutableStateOf(skillStore.getCustomSkills()) }
+    var recordingFlow by remember { mutableStateOf(app.flowRecorder.isRecording) }
+    var pendingRecordedSteps by remember { mutableStateOf<List<RecordedStep>>(emptyList()) }
+    var showSaveFlowDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(selectedLang) {
         voice.setLanguage(selectedLang)
@@ -768,6 +778,91 @@ fun FreefallHomeScreen(app: FreefallApp) {
             }
         }
 
+        // Skills, Categories & Flow Recorder Card
+        ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Skills & Flow Recorder", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                    OutlinedButton(
+                        enabled = axConnected && runningJob == null,
+                        onClick = {
+                            if (!recordingFlow) {
+                                app.flowRecorder.start()
+                                recordingFlow = true
+                                FreefallAccessibilityService.instance?.overlay?.show("🔴 Recording Flow...")
+                                statusText = "🔴 Recording your screen actions... Tap Stop & Save when done."
+                                statusTone = StatusTone.RUNNING
+                            } else {
+                                val steps = app.flowRecorder.stop()
+                                recordingFlow = false
+                                FreefallAccessibilityService.instance?.overlay?.updateStatus("Ready")
+                                if (steps.isEmpty()) {
+                                    statusText = "No actions recorded yet."
+                                    statusTone = StatusTone.NEUTRAL
+                                } else {
+                                    pendingRecordedSteps = steps
+                                    showSaveFlowDialog = true
+                                }
+                            }
+                        }
+                    ) {
+                        Text(if (recordingFlow) "⏹️ Save Flow (${app.flowRecorder.currentCount()})" else "🔴 Record Flow")
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    SkillCategory.entries.forEach { cat ->
+                        FilterChip(
+                            selected = selectedCategory == cat,
+                            onClick = { selectedCategory = cat },
+                            label = { Text(cat.label) }
+                        )
+                    }
+                }
+
+                val visibleSkills = remember(selectedCategory, customSkills) {
+                    skillStore.allSkills(selectedCategory)
+                }
+                if (visibleSkills.isEmpty()) {
+                    Text("No recorded flows yet. Tap 🔴 Record Flow to teach MobOperator!", style = MaterialTheme.typography.bodySmall)
+                } else {
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        visibleSkills.forEach { skill ->
+                            AssistChip(
+                                onClick = {
+                                    if (runningJob == null && liveCallJob == null) {
+                                        val prompt = skill.buildTaskPrompt(taskText.trim())
+                                        taskText = skill.name
+                                        runningJob = scope.launch {
+                                            try {
+                                                executeTaskSuspend(prompt, speakReply = true)
+                                            } finally {
+                                                runningJob = null
+                                            }
+                                        }
+                                    }
+                                },
+                                label = {
+                                    val prefix = if (skill.isCustom) "▶ " else "⚡ "
+                                    Text("$prefix${skill.name}")
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
         // Collapsible Setup & AI Settings (auto-shown until ready, or toggled via ⚙️ Setup)
         if (!setupReady || setupExpanded) {
             ElevatedCard(modifier = Modifier.fillMaxWidth()) {
@@ -928,6 +1023,58 @@ fun FreefallHomeScreen(app: FreefallApp) {
             }
         }
         Spacer(modifier = Modifier.height(16.dp))
+    }
+
+    if (showSaveFlowDialog) {
+        var flowName by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showSaveFlowDialog = false },
+            title = { Text("Save Recorded Flow (${pendingRecordedSteps.size} steps)") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = flowName,
+                        onValueChange = { flowName = it },
+                        label = { Text("Skill / Flow Name") },
+                        placeholder = { Text("e.g. Check Wi-Fi or Morning Update") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Text(
+                        pendingRecordedSteps.take(5).joinToString("\n") { "• ${it.describe()}" },
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = flowName.isNotBlank(),
+                    onClick = {
+                        val saved = CoworkerSkill(
+                            name = flowName.trim(),
+                            categoryName = SkillCategory.CUSTOM_FLOW.name,
+                            description = "User-recorded ${pendingRecordedSteps.size}-step workflow",
+                            promptGuide = "Execute the user's recorded workflow '${flowName.trim()}' accurately.",
+                            recordedSteps = pendingRecordedSteps,
+                            isCustom = true
+                        )
+                        skillStore.saveCustomSkill(saved)
+                        customSkills = skillStore.getCustomSkills()
+                        selectedCategory = SkillCategory.CUSTOM_FLOW
+                        showSaveFlowDialog = false
+                        statusText = "Saved skill: ${saved.name} (${saved.recordedSteps.size} steps)"
+                        statusTone = StatusTone.SUCCESS
+                    }
+                ) {
+                    Text("Save Skill")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showSaveFlowDialog = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
     }
 
     if (showKeyDialog) {

@@ -22,7 +22,27 @@ class FreefallAccessibilityService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        // ElementTable can be refreshed on demand or throttled here.
+        if (event == null) return
+        val app = application as? FreefallApp ?: return
+        val recorder = app.flowRecorder
+        if (!recorder.isRecording) return
+
+        val pkg = event.packageName?.toString().orEmpty()
+        val role = event.className?.toString().orEmpty()
+        val src = event.source
+        val isPassword = src?.isPassword == true || event.isPassword
+        val label = (src?.text ?: src?.contentDescription ?: event.text?.firstOrNull() ?: event.contentDescription ?: "")
+            .toString()
+            .trim()
+
+        when (event.eventType) {
+            AccessibilityEvent.TYPE_VIEW_CLICKED ->
+                recorder.recordEvent("click", pkg, role, label, isPassword = isPassword)
+            AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED ->
+                recorder.recordEvent("type", pkg, role, label, text = event.text?.joinToString(" ").orEmpty(), isPassword = isPassword)
+            AccessibilityEvent.TYPE_VIEW_SCROLLED ->
+                recorder.recordEvent("scroll", pkg, role, label, isPassword = isPassword)
+        }
     }
 
     override fun onInterrupt() {}
