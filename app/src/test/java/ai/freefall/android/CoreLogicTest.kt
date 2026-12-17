@@ -34,10 +34,13 @@ class CoreLogicTest {
     @Test
     fun lineParserParsesElementAndPixelCommands() {
         val parser = LineParser(width = 720, height = 1280, validElementIds = setOf(7))
-        val res = parser.feed("press #7\nclick 100 200\n")
-        assertEquals(2, res.size)
+        val res = parser.feed("1. press #7\nclick #7\ntap 100 200\nswipe 10 20 30 40\nback\n")
+        assertEquals(5, res.size)
         assertTrue((res[0] as ParseResult.Parsed).command is Command.ElPress)
-        assertTrue((res[1] as ParseResult.Parsed).command is Command.Click)
+        assertTrue((res[1] as ParseResult.Parsed).command is Command.ElPress)
+        assertTrue((res[2] as ParseResult.Parsed).command is Command.Click)
+        assertTrue((res[3] as ParseResult.Parsed).command is Command.Drag)
+        assertTrue((res[4] as ParseResult.Parsed).command is Command.Press)
 
         val normParser = LineParser(width = 720, height = 1280, norm1000 = true)
         val normRes = normParser.feed("click 900 1000\n")
