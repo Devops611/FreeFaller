@@ -85,6 +85,7 @@ import ai.freefall.android.safety.SafetyGate
 import ai.freefall.android.safety.VerdictAction
 import ai.freefall.android.storage.KeyStore
 import ai.freefall.android.storage.ProviderKind
+import ai.freefall.android.voice.AppLanguage
 import ai.freefall.android.voice.VoiceController
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -131,6 +132,7 @@ fun FreefallHomeScreen(app: FreefallApp) {
 
     var taskText by remember { mutableStateOf("") }
     var mode by remember { mutableStateOf(ExecutionMode.BACKGROUND) }
+    var selectedLang by remember { mutableStateOf(AppLanguage.AUTO) }
     var statusText by remember { mutableStateOf("Enable Accessibility & Screen Capture, then enter a task.") }
     var statusTone by remember { mutableStateOf(StatusTone.NEUTRAL) }
     var runningJob by remember { mutableStateOf<Job?>(null) }
@@ -354,7 +356,8 @@ fun FreefallHomeScreen(app: FreefallApp) {
                         }
                     }
                 },
-                norm1000 = selectedProvider == ProviderKind.GEMINI
+                norm1000 = selectedProvider == ProviderKind.GEMINI,
+                language = selectedLang.promptInstruction
             )
             val result = withContext(Dispatchers.Default) { loop.run(trimmedTask) }
             statusTone = if (result.status == RunStatus.DONE) StatusTone.SUCCESS else StatusTone.ERROR
@@ -412,8 +415,8 @@ fun FreefallHomeScreen(app: FreefallApp) {
             verticalAlignment = Alignment.CenterVertically
         ) {
             Column {
-                Text("Freefall", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-                Text("On-Device Visual AI Assistant", style = MaterialTheme.typography.bodySmall)
+                Text("MobOperator", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+                Text("moboperator.com • Visual AI Coworker", style = MaterialTheme.typography.bodySmall)
             }
             if (captureActive || runningJob != null) {
                 Button(
@@ -535,6 +538,23 @@ fun FreefallHomeScreen(app: FreefallApp) {
                     }
                 }
                 Text(modeDescription(mode), style = MaterialTheme.typography.bodySmall)
+                HorizontalDivider()
+                Text("Voice & Reply Language", style = MaterialTheme.typography.labelMedium)
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    AppLanguage.entries.forEach { lang ->
+                        FilterChip(
+                            selected = selectedLang == lang,
+                            onClick = {
+                                selectedLang = lang
+                                voice.setLanguage(lang)
+                            },
+                            label = { Text(lang.label) }
+                        )
+                    }
+                }
             }
         }
 
@@ -546,7 +566,7 @@ fun FreefallHomeScreen(app: FreefallApp) {
                 OutlinedTextField(
                     value = taskText,
                     onValueChange = { taskText = it },
-                    label = { Text("What should Freefall do?") },
+                    label = { Text("What should MobOperator do?") },
                     placeholder = { Text("e.g. Open Settings or Turn on Wi-Fi") },
                     modifier = Modifier.fillMaxWidth(),
                     maxLines = 3
@@ -644,10 +664,10 @@ fun FreefallHomeScreen(app: FreefallApp) {
                             try {
                                 statusText = "🎙️ Live Call started. Speak your command..."
                                 statusTone = StatusTone.RUNNING
-                                voice.speakAndAwait("Freefall live. What should I do?")
+                                voice.speakAndAwait("MobOperator live. What should I do?")
                                 while (isActive && !app.killSwitch.stopped) {
                                     FreefallAccessibilityService.instance?.overlay?.updateStatus("🎙️ Listening...")
-                                    statusText = "🎙️ Listening for command..."
+                                    statusText = "🎙️ Listening (${selectedLang.label})..."
                                     statusTone = StatusTone.RUNNING
                                     val heard = listenOnceSuspend()
                                     val spoken = heard.getOrNull()?.trim().orEmpty()
@@ -657,7 +677,11 @@ fun FreefallHomeScreen(app: FreefallApp) {
                                     }
                                     taskText = spoken
                                     liveLogs.add("🗣️ You: $spoken")
-                                    if (spoken.lowercase() in setOf("stop", "cancel", "end call", "stop freefall", "exit")) {
+                                    if (spoken.lowercase() in setOf(
+                                            "stop", "cancel", "end call", "stop freefall", "stop moboperator", "exit",
+                                            "থামো", "বন্ধ করো", "रुको", "बंद करो"
+                                        )
+                                    ) {
                                         voice.speakAndAwait("Stopping live call.")
                                         break
                                     }
@@ -773,6 +797,7 @@ private fun modelPresets(provider: ProviderKind): List<String> = when (provider)
 }
 
 private fun endpointPresets(): List<Pair<String, String>> = listOf(
+    "OmniRoute" to "https://omni.moboperator.com/v1",
     "OpenCode" to OpenAiCompatibleProvider.OPENCODE_BASE_URL,
     "Kilo" to OpenAiCompatibleProvider.KILO_BASE_URL,
     "Groq" to "https://api.groq.com/openai/v1",

@@ -41,8 +41,8 @@ object ModelCatalog {
                     .header("anthropic-version", AnthropicProvider.API_VERSION)
             }
             ProviderKind.OPENAI, ProviderKind.OPENROUTER, ProviderKind.CUSTOM -> {
-                val modelsUrl = if (cleanBase.endsWith("/models")) cleanBase else "$cleanBase/models"
-                reqBuilder.url(modelsUrl)
+                val base = OpenAiCompatibleProvider.normalizeEndpointBase(cleanBase)
+                reqBuilder.url("$base/models")
                 if (apiKey.isNotBlank()) {
                     reqBuilder.header("Authorization", "Bearer ${apiKey.trim()}")
                 }

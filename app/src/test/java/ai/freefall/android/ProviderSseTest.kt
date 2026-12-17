@@ -172,4 +172,20 @@ class ProviderSseTest {
             server.shutdown()
         }
     }
+
+    @Test
+    fun normalizeEndpointBaseHandlesDomainsAndFullPaths() {
+        assertEquals(
+            "https://omni.moboperator.com/v1",
+            OpenAiCompatibleProvider.normalizeEndpointBase("omni.moboperator.com")
+        )
+        assertEquals(
+            "https://omni.moboperator.com/v1",
+            OpenAiCompatibleProvider.normalizeEndpointBase("https://omni.moboperator.com/v1/chat/completions")
+        )
+        assertEquals(
+            "http://192.168.1.10:20128/v1",
+            OpenAiCompatibleProvider.normalizeEndpointBase("192.168.1.10:20128")
+        )
+    }
 }

@@ -107,7 +107,7 @@ class ScreenCaptureService : Service() {
             )
         }
         val notif = android.app.Notification.Builder(this, channelId)
-            .setContentTitle("Freefall is watching the screen")
+            .setContentTitle("MobOperator is watching the screen")
             .setSmallIcon(android.R.drawable.ic_menu_view)
             .build()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {

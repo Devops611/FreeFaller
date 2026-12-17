@@ -131,6 +131,8 @@ class LineParser(
 
     fun parseLine(rawLine: String): ParseResult? {
         val clean = rawLine
+            .trim()
+            .replaceFirst(Regex("""^\d+[.)]\s*"""), "")
             .removePrefix("- ")
             .removePrefix("* ")
             .trim()
@@ -144,8 +146,16 @@ class LineParser(
         val verb = parts[0].lowercase()
 
         return when (verb) {
-            "click", "double", "doubleclick" -> {
-                val x = parts.getOrNull(1)?.toIntOrNull()
+            "click", "tap", "double", "doubleclick" -> {
+                val first = parts.getOrNull(1)
+                if (first != null && first.startsWith("#")) {
+                    val id = first.drop(1).toIntOrNull() ?: return ParseResult.Rejected(rawLine, "bad element id")
+                    if (validElementIds.isNotEmpty() && id !in validElementIds) {
+                        return ParseResult.Rejected(rawLine, "element #$id not in table")
+                    }
+                    return ParseResult.Parsed(Command.ElPress(rawLine, id))
+                }
+                val x = first?.toIntOrNull()
                 val y = parts.getOrNull(2)?.toIntOrNull()
                 if (x == null || y == null) {
                     ParseResult.Rejected(rawLine, "expected X Y")
@@ -156,7 +166,7 @@ class LineParser(
                     ParseResult.Parsed(Command.Click(rawLine, x.coerceIn(0, maxX), y.coerceIn(0, maxY), count = count))
                 }
             }
-            "drag" -> {
+            "drag", "swipe" -> {
                 val coords = (1..4).mapNotNull { parts.getOrNull(it)?.toIntOrNull() }
                 if (coords.size != 4) {
                     ParseResult.Rejected(rawLine, "expected X1 Y1 X2 Y2")
@@ -219,6 +229,7 @@ class LineParser(
                     ParseResult.Parsed(Command.Point(rawLine, x, y, parts.getOrNull(3)))
                 }
             }
+            "back", "home", "recents" -> ParseResult.Parsed(Command.Press(rawLine, listOf(verb)))
             else -> ParseResult.Prose(rawLine)
         }
     }

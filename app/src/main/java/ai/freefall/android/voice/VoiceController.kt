@@ -18,15 +18,29 @@ import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
+enum class AppLanguage(
+    val label: String,
+    val bcp47: String,
+    val promptInstruction: String
+) {
+    AUTO("Auto", "", "the exact same language the user used (Bangla, Hindi, or English)"),
+    ENGLISH("English", "en-US", "English"),
+    BANGLA("বাংলা", "bn-BD", "Bangla (বাংলা)"),
+    HINDI("हिन्दी", "hi-IN", "Hindi (हिन्दी)")
+}
+
 /**
  * Voice Coworker STT (`SpeechRecognizer`) + TTS (`TextToSpeech`) controller.
  * Supports non-blocking `speak()` for live updates and `speakAndAwait()` for
- * turn-taking in Live Call mode so the mic does not capture Freefall's own voice.
+ * turn-taking in Live Call mode so the mic does not capture MobOperator's own voice.
  */
 class VoiceController(private val context: Context) {
     private var tts: TextToSpeech? = null
     @Volatile
     private var ttsReady: Boolean = false
+    @Volatile
+    var currentLanguage: AppLanguage = AppLanguage.AUTO
+        private set
     private var recognizer: SpeechRecognizer? = null
     private val mainHandler = Handler(Looper.getMainLooper())
     private val pendingUtterances = ConcurrentHashMap<String, CompletableDeferred<Unit>>()
@@ -35,11 +49,21 @@ class VoiceController(private val context: Context) {
     var isSpeaking: Boolean = false
         private set
 
+    fun setLanguage(lang: AppLanguage) {
+        currentLanguage = lang
+        if (!ttsReady) return
+        val locale = if (lang.bcp47.isBlank()) Locale.getDefault() else Locale.forLanguageTag(lang.bcp47)
+        val res = tts?.setLanguage(locale)
+        if (res == TextToSpeech.LANG_MISSING_DATA || res == TextToSpeech.LANG_NOT_SUPPORTED) {
+            tts?.language = Locale.US
+        }
+    }
+
     fun initTts() {
         if (tts != null) return
         tts = TextToSpeech(context.applicationContext) { status ->
             if (status == TextToSpeech.SUCCESS) {
-                tts?.language = Locale.US
+                setLanguage(currentLanguage)
                 tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                     override fun onStart(utteranceId: String?) {
                         isSpeaking = true
@@ -152,6 +176,10 @@ class VoiceController(private val context: Context) {
                 val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                     putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
                     putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+                    if (currentLanguage.bcp47.isNotBlank()) {
+                        putExtra(RecognizerIntent.EXTRA_LANGUAGE, currentLanguage.bcp47)
+                        putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, currentLanguage.bcp47)
+                    }
                 }
                 startListening(intent)
             }

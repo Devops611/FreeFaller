@@ -75,7 +75,7 @@ class OverlayController(
                     runCatching {
                         service.stopService(Intent(service, ScreenCaptureService::class.java))
                     }
-                    Toast.makeText(service, "Freefall stopped", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(service, "MobOperator stopped", Toast.LENGTH_SHORT).show()
                 }
             }
             container.addView(statusTv)

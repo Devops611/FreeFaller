@@ -34,11 +34,11 @@ class OpenAiCompatibleProvider(
         userContext: String,
         frames: List<ScreenFrame>
     ): Flow<String> {
-        val cleanBase = baseUrl.trim().trimEnd('/')
-        val url = if (cleanBase.endsWith("/chat/completions")) cleanBase else "$cleanBase/chat/completions"
+        val cleanBase = normalizeEndpointBase(baseUrl)
+        val url = "$cleanBase/chat/completions"
         val headers = buildMap {
             if (apiKey.isNotBlank()) put("Authorization", "Bearer $apiKey")
-            put("X-Title", "Freefall")
+            put("X-Title", "MobOperator")
         }
         val payload = buildPayload(systemPrompt, userContext, frames)
         return SseSupport.streamSse(
@@ -109,8 +109,10 @@ class OpenAiCompatibleProvider(
         }
         val choices = runCatching { ev["choices"]?.jsonArray }.getOrNull() ?: return
         for (choice in choices) {
+            val choiceObj = runCatching { choice.jsonObject }.getOrNull() ?: continue
             val text = runCatching {
-                choice.jsonObject["delta"]?.jsonObject?.get("content")?.jsonPrimitive?.contentOrNull
+                choiceObj["delta"]?.jsonObject?.get("content")?.jsonPrimitive?.contentOrNull
+                    ?: choiceObj["message"]?.jsonObject?.get("content")?.jsonPrimitive?.contentOrNull
             }.getOrNull()
             if (!text.isNullOrEmpty()) {
                 sink.emit(text)
@@ -123,5 +125,27 @@ class OpenAiCompatibleProvider(
         const val KILO_BASE_URL = "https://api.kilo.ai/api/gateway/v1"
         const val DEFAULT_BASE_URL = OPENCODE_BASE_URL
         const val DEFAULT_MODEL = "gpt-4o-mini"
+
+        fun normalizeEndpointBase(raw: String): String {
+            var u = raw.trim().trimEnd('/')
+            if (u.isEmpty()) return ""
+            if (!u.startsWith("http://", ignoreCase = true) && !u.startsWith("https://", ignoreCase = true)) {
+                val local = u.startsWith("localhost", ignoreCase = true) ||
+                    u.startsWith("127.") ||
+                    u.startsWith("192.168.") ||
+                    u.startsWith("10.")
+                u = (if (local) "http://" else "https://") + u
+            }
+            for (suffix in listOf("/chat/completions", "/responses", "/models")) {
+                if (u.endsWith(suffix, ignoreCase = true)) {
+                    u = u.dropLast(suffix.length).trimEnd('/')
+                }
+            }
+            val path = runCatching { java.net.URI(u).path }.getOrNull().orEmpty()
+            if (path.isEmpty() || path == "/") {
+                u = "$u/v1"
+            }
+            return u
+        }
     }
 }
