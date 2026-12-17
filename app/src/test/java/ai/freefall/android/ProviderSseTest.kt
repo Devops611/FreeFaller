@@ -1,0 +1,140 @@
+package ai.freefall.android
+
+import ai.freefall.android.providers.AnthropicProvider
+import ai.freefall.android.providers.GeminiProvider
+import ai.freefall.android.providers.OpenAiResponsesProvider
+import ai.freefall.android.providers.OpenRouterProvider
+import ai.freefall.android.providers.ProviderException
+import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.runBlocking
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * Real-socket HTTP/SSE integration tests for all 4 VLM providers using [MockWebServer].
+ */
+class ProviderSseTest {
+
+    @Test
+    fun openAiResponsesStreamsDeltasOverSse() = runBlocking {
+        val server = MockWebServer()
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setHeader("Content-Type", "text/event-stream")
+                .setBody(
+                    "data: {\"type\":\"response.output_text.delta\",\"delta\":\"press #1\\n\"}\n\n" +
+                        "data: {\"type\":\"response.output_text.delta\",\"delta\":\"done \\\"ok\\\"\\n\"}\n\n" +
+                        "data: {\"type\":\"response.completed\"}\n\n"
+                )
+        )
+        server.start()
+        try {
+            val provider = OpenAiResponsesProvider(
+                apiKey = "sk-test-1234567890",
+                baseUrl = server.url("/v1").toString().trimEnd('/')
+            )
+            val chunks = provider.stream("sys", "ctx", emptyList()).toList()
+            assertEquals(listOf("press #1\n", "done \"ok\"\n"), chunks)
+            val req = server.takeRequest()
+            assertEquals("Bearer sk-test-1234567890", req.getHeader("Authorization"))
+            assertTrue(req.path?.endsWith("/v1/responses") == true)
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun anthropicStreamsTextDeltasOverSse() = runBlocking {
+        val server = MockWebServer()
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setHeader("Content-Type", "text/event-stream")
+                .setBody(
+                    "data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"click 10 20\\n\"}}\n\n" +
+                        "data: {\"type\":\"message_stop\"}\n\n"
+                )
+        )
+        server.start()
+        try {
+            val provider = AnthropicProvider(
+                apiKey = "sk-ant-test-123456",
+                baseUrl = server.url("/v1").toString().trimEnd('/')
+            )
+            val chunks = provider.stream("sys", "ctx", emptyList()).toList()
+            assertEquals(listOf("click 10 20\n"), chunks)
+            val req = server.takeRequest()
+            assertEquals("sk-ant-test-123456", req.getHeader("x-api-key"))
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun geminiFallsBackWhenThinkingConfigReturns400() = runBlocking {
+        val server = MockWebServer()
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(400)
+                .setHeader("Content-Type", "application/json")
+                .setBody("{\"error\":{\"message\":\"thinkingConfig not supported\",\"status\":\"INVALID_ARGUMENT\"}}")
+        )
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setHeader("Content-Type", "text/event-stream")
+                .setBody(
+                    "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"done \\\"ok\\\"\\n\"}]}}]}\n\n"
+                )
+        )
+        server.start()
+        try {
+            val provider = GeminiProvider(
+                apiKey = "AIzaSyTestKey1234567890123456789012345",
+                model = "gemini-2.5-flash",
+                baseUrl = server.url("/v1beta").toString().trimEnd('/')
+            )
+            val chunks = provider.stream("sys", "ctx", emptyList()).toList()
+            assertEquals(listOf("done \"ok\"\n"), chunks)
+            assertEquals(2, server.requestCount)
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun openRouterRedactsSecretsOnHttpError() = runBlocking {
+        val server = MockWebServer()
+        val secretKey = "sk-or-v1-secret1234567890"
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(401)
+                .setHeader("Content-Type", "application/json")
+                .setBody("{\"error\":{\"message\":\"Invalid key $secretKey\"}}")
+        )
+        server.start()
+        try {
+            val provider = OpenRouterProvider(
+                apiKey = secretKey,
+                baseUrl = server.url("/api/v1").toString().trimEnd('/')
+            )
+            var thrown: ProviderException? = null
+            try {
+                provider.stream("sys", "ctx", emptyList()).toList()
+            } catch (e: ProviderException) {
+                thrown = e
+            }
+            assertTrue(thrown != null)
+            val msg = thrown?.message.orEmpty()
+            assertTrue(msg.contains("401"))
+            assertFalse(msg.contains(secretKey))
+        } finally {
+            server.shutdown()
+        }
+    }
+}

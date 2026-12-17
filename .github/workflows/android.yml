@@ -53,3 +53,13 @@ jobs:
           name: freefall-android-debug-apk
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: warn
+
+      - name: Upload Unit Test & Lint Reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: freefall-android-reports
+          path: |
+            app/build/test-results/
+            app/build/reports/
+          if-no-files-found: ignore
