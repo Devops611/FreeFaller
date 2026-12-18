@@ -307,8 +307,10 @@ fun FreefallHomeScreen(app: FreefallApp) {
                 val b = table?.get(cmd.id)?.bounds
                 if (b != null) overlay.animateCursorTo(b.centerX().toFloat(), b.centerY().toFloat(), clickRipple = true)
             }
-            is ai.freefall.android.brain.Command.ElType -> {
-                val b = table?.get(cmd.id)?.bounds
+            is ai.freefall.android.brain.Command.ElType,
+            is ai.freefall.android.brain.Command.ElPaste -> {
+                val id = if (cmd is ai.freefall.android.brain.Command.ElType) cmd.id else (cmd as ai.freefall.android.brain.Command.ElPaste).id
+                val b = table?.get(id)?.bounds
                 if (b != null) overlay.animateCursorTo(b.centerX().toFloat(), b.centerY().toFloat(), clickRipple = true)
             }
             is ai.freefall.android.brain.Command.Click -> {

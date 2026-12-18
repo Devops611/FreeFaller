@@ -472,6 +472,7 @@ class BrainLoop(
                     is Command.ElLongPress -> table?.get(cmd.id)
                     is Command.ElScroll -> table?.get(cmd.id)
                     is Command.ElType -> table?.get(cmd.id)
+                    is Command.ElPaste -> table?.get(cmd.id)
                     is Command.ElFocus -> table?.get(cmd.id)
                     else -> null
                 }
