@@ -20,6 +20,7 @@ import ai.freefall.android.providers.LlmProvider
 import ai.freefall.android.providers.LocalDecider
 import ai.freefall.android.safety.KillSwitch
 import ai.freefall.android.safety.SafetyGate
+import ai.freefall.android.storage.InMemoryMemoryStore
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
@@ -479,5 +480,42 @@ class BrainLoopTest {
         val result = loop.run("Tap OK")
         assertEquals(RunStatus.DONE, result.status)
         assertEquals(listOf(0, 0, 1), frameCounts)
+    }
+
+    @Test
+    fun memoryStoreRecordsAndRecallsTrajectoriesAcrossRuns() = runTest {
+        val ring = FrameRing()
+        ring.push(testFrame(seq = 1L, changed = true))
+        val memory = InMemoryMemoryStore()
+        val capturedContexts = mutableListOf<String>()
+
+        val provider = object : LlmProvider {
+            override val name = "fake:mem"
+            override fun stream(systemPrompt: String, userContext: String, frames: List<ScreenFrame>): Flow<String> {
+                capturedContexts.add(userContext)
+                return flow {
+                    emit("open_settings wifi\n")
+                    emit("done \"opened wifi\"\n")
+                }
+            }
+        }
+
+        val loop = BrainLoop(
+            provider = provider,
+            frameRing = ring,
+            decider = LocalDecider(),
+            config = BrainConfig(mode = ExecutionMode.BACKGROUND, maxTurns = 3),
+            memoryStore = memory,
+            executeCommand = { _, _, _ -> ExecResult(ok = true, via = "test") }
+        )
+
+        val first = loop.run("Turn on wifi settings")
+        assertEquals(RunStatus.DONE, first.status)
+        assertEquals(1, memory.count())
+
+        val second = loop.run("Check wifi settings again")
+        assertEquals(RunStatus.DONE, second.status)
+        assertTrue(capturedContexts.last().contains("Recalled past trajectories"))
+        assertTrue(capturedContexts.last().contains("Turn on wifi settings"))
     }
 }

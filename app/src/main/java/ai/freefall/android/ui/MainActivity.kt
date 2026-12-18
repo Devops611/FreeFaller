@@ -456,6 +456,7 @@ fun FreefallHomeScreen(app: FreefallApp) {
                 },
                 elementTableProvider = { axService?.currentElementTable() },
                 foregroundContextProvider = { axService?.foregroundSummary() },
+                memoryStore = app.memoryStore,
                 onSay = { msg ->
                     voice.speak(msg)
                     scope.launch(Dispatchers.Main.immediate) {

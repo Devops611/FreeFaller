@@ -255,4 +255,24 @@ class CoreLogicTest {
         )
         assertEquals(VerdictAction.CONFIRM, verdict.action)
     }
+
+    @Test
+    fun lineParserDecodesSerializableToolJson() {
+        val parser = LineParser(width = 720, height = 1280, validElementIds = setOf(2))
+        val res = parser.feed(
+            """{"action":"el_press","id":2}""" + "\n" +
+                """{"action":"open_settings","section":"wifi"}""" + "\n" +
+                """{"action":"click","x":500,"y":900}""" + "\n" +
+                """{"action":"el_press","id":99}""" + "\n"
+        )
+        assertEquals(4, res.size)
+        val el = (res[0] as ParseResult.Parsed).command as Command.ElPress
+        assertEquals(2, el.id)
+        val settings = (res[1] as ParseResult.Parsed).command as Command.OpenSettings
+        assertEquals("wifi", settings.section)
+        val click = (res[2] as ParseResult.Parsed).command as Command.Click
+        assertEquals(500, click.x)
+        assertEquals(900, click.y)
+        assertTrue(res[3] is ParseResult.Rejected)
+    }
 }

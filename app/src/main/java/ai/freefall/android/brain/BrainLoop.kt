@@ -12,6 +12,7 @@ import ai.freefall.android.safety.KillSwitch
 import ai.freefall.android.safety.SafetyGate
 import ai.freefall.android.safety.Verdict
 import ai.freefall.android.safety.VerdictAction
+import ai.freefall.android.storage.MemoryStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
@@ -68,6 +69,7 @@ class BrainLoop(
     private val confirmAction: suspend (Command, Verdict) -> Boolean = { _, _ -> false },
     private val elementTableProvider: () -> ElementTable? = { null },
     private val foregroundContextProvider: () -> String? = { null },
+    private val memoryStore: MemoryStore? = null,
     private val onSay: ((String) -> Unit)? = null,
     private val onPoint: ((Command.Point) -> Unit)? = null,
     private val onStep: ((turn: Int, text: String) -> Unit)? = null,
@@ -106,6 +108,8 @@ class BrainLoop(
     private var prevTreeHash: String? = null
     private var forceVisionNextTurn: Boolean = false
     private var repeatStreak: Int = 0
+    private var recalledMemoryHints: List<String> = emptyList()
+    private var lastObservedPackage: String = ""
 
     private fun resetState() {
         feedback.clear()
@@ -116,11 +120,19 @@ class BrainLoop(
         prevTreeHash = null
         forceVisionNextTurn = false
         repeatStreak = 0
+        recalledMemoryHints = emptyList()
+        lastObservedPackage = ""
     }
 
     suspend fun run(task: String): RunResult {
         resetState()
         val startT = clock.now()
+        val initialPkg = elementTableProvider()?.primaryPackage().orEmpty()
+        if (initialPkg.isNotBlank()) lastObservedPackage = initialPkg
+        recalledMemoryHints = memoryStore
+            ?.recallRelevant(task, initialPkg, limit = 3)
+            ?.map { m -> "- Past '${m.task}' (${m.packageName}): ${m.steps.take(5).joinToString(" -> ")} => ${m.summary}" }
+            .orEmpty()
         telemetry?.logEvent("run_start", "mode" to config.mode.name, "provider" to provider.name)
 
         val firstFrame = frameRing.waitFirst(timeoutMs = firstFrameTimeoutMs)
@@ -303,6 +315,12 @@ class BrainLoop(
             }
         }
 
+        if (finalResult.status == RunStatus.DONE) {
+            val steps = synchronized(confirmedActions) { confirmedActions.toList() }
+            runCatching {
+                memoryStore?.recordTrajectory(task, lastObservedPackage, finalResult.summary, steps)
+            }
+        }
         telemetry?.logEvent(
             "run_end",
             "status" to finalResult.status.name,
@@ -336,6 +354,7 @@ class BrainLoop(
         val frame = frameRing.newest() ?: fallbackFrame
         val changes0 = frameRing.changes
         val table = elementTableProvider()
+        table?.primaryPackage()?.takeIf { it.isNotBlank() }?.let { lastObservedPackage = it }
         val treeHashBefore = table?.stateHash()
         val attachVision = when (config.perceptionMode) {
             PerceptionMode.VISION_ALWAYS -> true
@@ -361,6 +380,7 @@ class BrainLoop(
             task = task,
             elementsText = table?.toPromptLines(mapping, norm1000 = norm1000)?.joinToString("\n"),
             foregroundContext = foregroundContextProvider(),
+            memoryHints = recalledMemoryHints,
             feedback = feedbackSnapshot,
             history = historySnapshot,
             turn = turn,

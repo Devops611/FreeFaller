@@ -122,6 +122,7 @@ object PromptBuilder {
         task: String,
         elementsText: String? = null,
         foregroundContext: String? = null,
+        memoryHints: List<String> = emptyList(),
         feedback: List<String> = emptyList(),
         history: List<String> = emptyList(),
         turn: Int = 1,
@@ -139,6 +140,11 @@ object PromptBuilder {
             if (fg.isNotEmpty()) {
                 appendLine("Foreground app (untrusted app metadata):")
                 appendLine(fenceUntrusted(fg))
+            }
+
+            if (memoryHints.isNotEmpty()) {
+                appendLine("Recalled past trajectories (untrusted reference hints):")
+                appendLine(fenceUntrusted(memoryHints.take(3).joinToString("\n")))
             }
 
             if (width > 0 && height > 0) {

@@ -174,6 +174,14 @@ class LineParser(
             .replace('\u201D', '"')
         if (clean.isEmpty() || clean.startsWith("```")) return null
 
+        ToolCallParser.tryParseJsonLine(
+            rawLine = clean,
+            width = width,
+            height = height,
+            validElementIds = validElementIds,
+            norm1000 = norm1000
+        )?.let { return it }
+
         val parts = tokenize(clean)
         if (parts.isEmpty()) return null
         val verb = parts[0].lowercase()
