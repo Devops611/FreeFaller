@@ -137,6 +137,18 @@ class SqliteMemoryStore(context: Context) :
         }
     }
 
+    override fun clear() {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            db.delete("trajectories", null, null)
+            db.delete("trajectories_fts", null, null)
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
     private fun readRow(c: android.database.Cursor): TrajectoryMemory {
         val stepsJson = c.getString(4)
         val steps = runCatching { json.decodeFromString<List<String>>(stepsJson) }.getOrDefault(emptyList())

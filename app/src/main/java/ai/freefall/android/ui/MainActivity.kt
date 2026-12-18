@@ -73,6 +73,7 @@ import ai.freefall.android.brain.ExecutionMode
 import ai.freefall.android.brain.InstantCommands
 import ai.freefall.android.brain.LineParser
 import ai.freefall.android.brain.ParseResult
+import ai.freefall.android.brain.PerceptionMode
 import ai.freefall.android.brain.RunStatus
 import ai.freefall.android.brain.TelemetryLogger
 import ai.freefall.android.capture.ScreenCaptureService
@@ -171,6 +172,8 @@ fun FreefallHomeScreen(app: FreefallApp) {
 
     var taskText by remember { mutableStateOf("") }
     var mode by remember { mutableStateOf(ExecutionMode.BACKGROUND) }
+    var perceptionMode by remember { mutableStateOf(PerceptionMode.AUTO) }
+    var memoryCount by remember { mutableStateOf(runCatching { app.memoryStore.count() }.getOrDefault(0)) }
     var selectedLang by remember { mutableStateOf(keyStore.getLanguage()) }
     var setupExpanded by remember { mutableStateOf(false) }
     var selectedCategory by remember { mutableStateOf(SkillCategory.ALL) }
@@ -438,7 +441,7 @@ fun FreefallHomeScreen(app: FreefallApp) {
                 provider = llmProvider,
                 frameRing = app.frameRing,
                 decider = LocalDecider(),
-                config = BrainConfig(mode = mode),
+                config = BrainConfig(mode = mode, perceptionMode = perceptionMode),
                 safetyGate = SafetyGate(confirmationsEnabled = true),
                 killSwitch = app.killSwitch,
                 clock = app.clock,
@@ -524,6 +527,7 @@ fun FreefallHomeScreen(app: FreefallApp) {
             AgentForegroundService.stop(context)
             app.powerGuard.taskActive.set(false)
             app.powerGuard.refresh(context)
+            memoryCount = runCatching { app.memoryStore.count() }.getOrDefault(memoryCount)
             telemetry.close()
         }
     }
@@ -1133,6 +1137,50 @@ fun FreefallHomeScreen(app: FreefallApp) {
                                 }
                             ) {
                                 Text("Exempt")
+                            }
+                        }
+                    }
+
+                    HorizontalDivider()
+
+                    Text("Perception Mode", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        val labels = mapOf(
+                            PerceptionMode.AUTO to "Auto (Hybrid)",
+                            PerceptionMode.VISION_ALWAYS to "Vision Always",
+                            PerceptionMode.ACCESSIBILITY_ONLY to "Tree Only"
+                        )
+                        PerceptionMode.entries.forEach { pm ->
+                            FilterChip(
+                                selected = perceptionMode == pm,
+                                onClick = { perceptionMode = pm },
+                                label = { Text(labels[pm] ?: pm.name) }
+                            )
+                        }
+                    }
+
+                    HorizontalDivider()
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Trajectory Memory (SQLite FTS)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                            Text("$memoryCount saved task trajectories", style = MaterialTheme.typography.bodySmall)
+                        }
+                        if (memoryCount > 0) {
+                            TextButton(
+                                onClick = {
+                                    runCatching { app.memoryStore.clear() }
+                                    memoryCount = 0
+                                }
+                            ) {
+                                Text("Clear")
                             }
                         }
                     }

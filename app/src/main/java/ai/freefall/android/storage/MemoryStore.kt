@@ -16,6 +16,7 @@ interface MemoryStore {
     fun recordTrajectory(task: String, packageName: String, summary: String, steps: List<String>)
     fun recallRelevant(query: String, packageName: String = "", limit: Int = 3): List<TrajectoryMemory>
     fun count(): Int
+    fun clear()
 }
 
 class InMemoryMemoryStore(
@@ -60,4 +61,8 @@ class InMemoryMemoryStore(
     }
 
     override fun count(): Int = synchronized(items) { items.size }
+
+    override fun clear() {
+        synchronized(items) { items.clear() }
+    }
 }
