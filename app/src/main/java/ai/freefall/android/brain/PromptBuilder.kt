@@ -23,7 +23,8 @@ object PromptBuilder {
         width: Int,
         height: Int,
         norm1000: Boolean = false,
-        language: String = "Auto (match user's Bangla, Hindi, or English)"
+        language: String = "Auto (match user's Bangla, Hindi, or English)",
+        rolePersona: String? = null
     ): String {
         val coordSpec = if (norm1000) {
             "0-1000 normalized grid over the ${width}x${height} px screenshot (0 0 is top-left, 1000 1000 is bottom-right)"
@@ -68,6 +69,9 @@ object PromptBuilder {
 
         return buildString {
             appendLine(modeDesc)
+            if (!rolePersona.isNullOrBlank()) {
+                appendLine("Active Coworker Role: $rolePersona")
+            }
             appendLine("Each line is parsed and executed the moment you finish writing it, while you keep streaming.")
             appendLine()
             appendLine("Reply with command lines ONLY: one command per line, no prose, no numbering, no markdown, no code fences.")

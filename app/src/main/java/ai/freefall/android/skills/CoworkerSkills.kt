@@ -6,6 +6,15 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.util.UUID
 
+@Serializable
+data class CoworkerRole(
+    val id: String = UUID.randomUUID().toString(),
+    val title: String,
+    val personaInstruction: String,
+    val strictConfirm: Boolean = false,
+    val isCustom: Boolean = false
+)
+
 enum class SkillCategory(val label: String) {
     ALL("All"),
     COMMUNICATION("Messaging"),
@@ -134,6 +143,19 @@ interface SkillStorage {
     fun saveCustomSkill(skill: CoworkerSkill)
     fun deleteCustomSkill(id: String)
 
+    fun getCustomRoles(): List<CoworkerRole> = emptyList()
+    fun saveCustomRole(role: CoworkerRole) {}
+    fun deleteCustomRole(id: String) {}
+    fun getActiveRoleId(): String = BuiltInRoles.GENERAL.id
+    fun setActiveRoleId(id: String) {}
+
+    fun allRoles(): List<CoworkerRole> = BuiltInRoles.defaults + getCustomRoles()
+
+    fun activeRole(): CoworkerRole {
+        val id = getActiveRoleId()
+        return allRoles().firstOrNull { it.id == id } ?: BuiltInRoles.GENERAL
+    }
+
     fun allSkills(category: SkillCategory = SkillCategory.ALL): List<CoworkerSkill> {
         val combined = BuiltInSkills.defaults + getCustomSkills()
         return if (category == SkillCategory.ALL) combined else combined.filter { it.category == category }
@@ -161,14 +183,43 @@ class SkillStore(context: Context) : SkillStorage {
         prefs.edit().putString(KEY_SKILLS, json.encodeToString(filtered)).apply()
     }
 
+    override fun getCustomRoles(): List<CoworkerRole> {
+        val raw = prefs.getString(KEY_ROLES, null) ?: return emptyList()
+        return runCatching { json.decodeFromString<List<CoworkerRole>>(raw) }.getOrDefault(emptyList())
+    }
+
+    override fun saveCustomRole(role: CoworkerRole) {
+        val list = getCustomRoles().toMutableList()
+        val idx = list.indexOfFirst { it.id == role.id }
+        if (idx >= 0) list[idx] = role else list.add(0, role)
+        prefs.edit().putString(KEY_ROLES, json.encodeToString(list)).apply()
+    }
+
+    override fun deleteCustomRole(id: String) {
+        val filtered = getCustomRoles().filterNot { it.id == id }
+        prefs.edit().putString(KEY_ROLES, json.encodeToString(filtered)).apply()
+        if (getActiveRoleId() == id) setActiveRoleId(BuiltInRoles.GENERAL.id)
+    }
+
+    override fun getActiveRoleId(): String =
+        prefs.getString(KEY_ACTIVE_ROLE, null)?.takeIf { it.isNotBlank() } ?: BuiltInRoles.GENERAL.id
+
+    override fun setActiveRoleId(id: String) {
+        prefs.edit().putString(KEY_ACTIVE_ROLE, id).apply()
+    }
+
     companion object {
         private const val PREFS_NAME = "moboperator_skills"
         private const val KEY_SKILLS = "custom_skills_v1"
+        private const val KEY_ROLES = "custom_roles_v1"
+        private const val KEY_ACTIVE_ROLE = "active_role_id"
     }
 }
 
 class InMemorySkillStorage : SkillStorage {
     private val list = mutableListOf<CoworkerSkill>()
+    private val roles = mutableListOf<CoworkerRole>()
+    private var activeRole: String = BuiltInRoles.GENERAL.id
     override fun getCustomSkills(): List<CoworkerSkill> = list.toList()
     override fun saveCustomSkill(skill: CoworkerSkill) {
         val idx = list.indexOfFirst { it.id == skill.id }
@@ -177,6 +228,79 @@ class InMemorySkillStorage : SkillStorage {
     override fun deleteCustomSkill(id: String) {
         list.removeAll { it.id == id }
     }
+    override fun getCustomRoles(): List<CoworkerRole> = roles.toList()
+    override fun saveCustomRole(role: CoworkerRole) {
+        val idx = roles.indexOfFirst { it.id == role.id }
+        if (idx >= 0) roles[idx] = role else roles.add(0, role)
+    }
+    override fun deleteCustomRole(id: String) {
+        roles.removeAll { it.id == id }
+    }
+    override fun getActiveRoleId(): String = activeRole
+    override fun setActiveRoleId(id: String) {
+        activeRole = id
+    }
+}
+
+object BuiltInRoles {
+    val GENERAL = CoworkerRole(
+        id = "role_general",
+        title = "General Coworker",
+        personaInstruction = "Operate Android apps accurately and efficiently on the user's behalf."
+    )
+    val defaults: List<CoworkerRole> = listOf(
+        GENERAL,
+        CoworkerRole(
+            id = "role_content_creator",
+            title = "Content Creator",
+            personaInstruction = "Act as an expert Content Creator coworker (YouTube Studio, Reels, CapCut, Canva, captions, thumbnails). Never publish publicly without confirmation.",
+            strictConfirm = true
+        ),
+        CoworkerRole(
+            id = "role_social_media",
+            title = "Social Media Expert",
+            personaInstruction = "Act as a Social Media Expert coworker (Instagram, X, Facebook, LinkedIn analytics, post drafts, DMs). Never post or send DMs without confirmation.",
+            strictConfirm = true
+        ),
+        CoworkerRole(
+            id = "role_marketing",
+            title = "Marketing Expert",
+            personaInstruction = "Act as a Marketing Expert coworker (campaigns, ad metrics, CRM, copywriting). Never approve ad spend or send blasts without confirmation.",
+            strictConfirm = true
+        ),
+        CoworkerRole(
+            id = "role_developer",
+            title = "Developer",
+            personaInstruction = "Act as a software Developer coworker (GitHub, Termux, API clients, bug triage, logs)."
+        ),
+        CoworkerRole(
+            id = "role_senior_swe",
+            title = "Senior Software Engineer",
+            personaInstruction = "Act as a Senior Software Engineer coworker: verify system architecture, edge cases, tests, and PR diffs carefully before acting."
+        ),
+        CoworkerRole(
+            id = "role_senior_dev",
+            title = "Senior Software Developer",
+            personaInstruction = "Act as a Senior Software Developer coworker: prioritize clean builds, regression checks, and precise technical summaries."
+        ),
+        CoworkerRole(
+            id = "role_devops",
+            title = "DevOps",
+            personaInstruction = "Act as a DevOps coworker (GitHub Actions, CI/CD pipelines, server/cloud consoles, logs). Confirm before restarts or production changes.",
+            strictConfirm = true
+        ),
+        CoworkerRole(
+            id = "role_networking",
+            title = "Networking Expert",
+            personaInstruction = "Act as a Networking Expert coworker (Wi-Fi, DNS, VPN, IP diagnostics, router/network settings)."
+        ),
+        CoworkerRole(
+            id = "role_security",
+            title = "Security Expert",
+            personaInstruction = "Act as a Security Expert coworker: audit app permissions, 2FA, and privacy settings with zero unsafe shortcuts; always confirm before changing security settings.",
+            strictConfirm = true
+        )
+    )
 }
 
 object BuiltInSkills {

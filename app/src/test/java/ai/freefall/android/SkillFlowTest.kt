@@ -1,5 +1,11 @@
 package ai.freefall.android
 
+import ai.freefall.android.safety.PowerGuard
+import ai.freefall.android.safety.PowerMode
+import ai.freefall.android.safety.PowerSnapshot
+import ai.freefall.android.safety.ThermalState
+import ai.freefall.android.skills.BuiltInRoles
+import ai.freefall.android.skills.CoworkerRole
 import ai.freefall.android.skills.CoworkerSkill
 import ai.freefall.android.skills.FlowRecorder
 import ai.freefall.android.skills.InMemorySkillStorage
@@ -61,5 +67,59 @@ class SkillFlowTest {
         assertTrue(prompt.contains("1. Open app 'com.android.settings'"))
         assertTrue(prompt.contains("2. Tap 'Battery' (TextView)"))
         assertTrue(prompt.contains("User note: check percentage"))
+    }
+
+    @Test
+    fun powerGuardAdaptsToThermalAndBatteryState() {
+        val idleBalanced = PowerGuard.effectiveConfig(PowerSnapshot(mode = PowerMode.BALANCED), taskActive = false)
+        val activeBalanced = PowerGuard.effectiveConfig(PowerSnapshot(mode = PowerMode.BALANCED), taskActive = true)
+        assertEquals(2000L, idleBalanced.captureIntervalMs)
+        assertEquals(500L, activeBalanced.captureIntervalMs)
+        assertFalse(activeBalanced.pausedForHeat)
+
+        val warm = PowerGuard.effectiveConfig(
+            PowerSnapshot(mode = PowerMode.FAST, thermal = ThermalState.WARM),
+            taskActive = true
+        )
+        assertEquals(850L, warm.captureIntervalMs)
+        assertEquals(768, warm.maxEdge)
+
+        val lowBat = PowerGuard.effectiveConfig(
+            PowerSnapshot(mode = PowerMode.FAST, batteryPct = 15),
+            taskActive = true
+        )
+        assertEquals(850L, lowBat.captureIntervalMs)
+
+        val hot = PowerGuard.effectiveConfig(
+            PowerSnapshot(mode = PowerMode.FAST, thermal = ThermalState.HOT),
+            taskActive = true
+        )
+        assertTrue(hot.pausedForHeat)
+        assertEquals(3000L, hot.captureIntervalMs)
+    }
+
+    @Test
+    fun skillStoreSupportsBuiltInAndCustomRoles() {
+        val store = InMemorySkillStorage()
+        assertEquals(10, BuiltInRoles.all.size)
+        assertTrue(store.allRoles().any { it.title == "DevOps" })
+        assertTrue(store.allRoles().any { it.title == "Security Expert" })
+        assertTrue(store.allRoles().any { it.title == "Senior Software Engineer" })
+
+        val customRole = CoworkerRole(
+            id = "role_custom_qa",
+            title = "QA Lead",
+            personaInstruction = "Verify every screen state and check for regressions.",
+            strictConfirm = true,
+            isCustom = true
+        )
+        store.saveCustomRole(customRole)
+        store.setActiveRoleId(customRole.id)
+
+        assertEquals("QA Lead", store.activeRole().title)
+        assertTrue(store.activeRole().strictConfirm)
+
+        store.deleteCustomRole(customRole.id)
+        assertEquals("General Coworker", store.activeRole().title)
     }
 }

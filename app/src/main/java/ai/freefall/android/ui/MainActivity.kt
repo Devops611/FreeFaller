@@ -85,8 +85,11 @@ import ai.freefall.android.providers.ModelCatalog
 import ai.freefall.android.providers.OpenAiCompatibleProvider
 import ai.freefall.android.providers.OpenAiResponsesProvider
 import ai.freefall.android.providers.OpenRouterProvider
+import ai.freefall.android.safety.PowerMode
 import ai.freefall.android.safety.SafetyGate
 import ai.freefall.android.safety.VerdictAction
+import ai.freefall.android.skills.BuiltInRoles
+import ai.freefall.android.skills.CoworkerRole
 import ai.freefall.android.skills.CoworkerSkill
 import ai.freefall.android.skills.RecordedStep
 import ai.freefall.android.skills.SkillCategory
@@ -169,9 +172,13 @@ fun FreefallHomeScreen(app: FreefallApp) {
     var setupExpanded by remember { mutableStateOf(false) }
     var selectedCategory by remember { mutableStateOf(SkillCategory.ALL) }
     var customSkills by remember { mutableStateOf(skillStore.getCustomSkills()) }
+    var customRoles by remember { mutableStateOf(skillStore.getCustomRoles()) }
+    var activeRole by remember { mutableStateOf(skillStore.activeRole()) }
+    var showAddRoleDialog by remember { mutableStateOf(false) }
     var recordingFlow by remember { mutableStateOf(app.flowRecorder.isRecording) }
     var pendingRecordedSteps by remember { mutableStateOf<List<RecordedStep>>(emptyList()) }
     var showSaveFlowDialog by remember { mutableStateOf(false) }
+    val powerSnap by app.powerGuard.snapshot.collectAsState()
 
     LaunchedEffect(selectedLang) {
         voice.setLanguage(selectedLang)
@@ -391,9 +398,11 @@ fun FreefallHomeScreen(app: FreefallApp) {
         }
 
         app.killSwitch.reset()
+        app.powerGuard.refresh(context)
+        app.powerGuard.taskActive.set(true)
         liveLogs.clear()
-        axService?.overlay?.show("T1 • Planning...")
-        statusText = "Running with ${selectedProvider.displayName} ($currentModel)..."
+        axService?.overlay?.show("T1 • ${activeRole.title}...")
+        statusText = "Running as ${activeRole.title} (${selectedProvider.displayName})..."
         statusTone = StatusTone.RUNNING
         if (speakReply) voice.speak(selectedLang.workingReply)
 
@@ -464,7 +473,8 @@ fun FreefallHomeScreen(app: FreefallApp) {
                     }
                 },
                 norm1000 = selectedProvider == ProviderKind.GEMINI,
-                language = selectedLang.promptInstruction
+                language = selectedLang.promptInstruction,
+                rolePersona = activeRole.personaInstruction
             )
             val result = withContext(Dispatchers.Default) { loop.run(trimmedTask) }
             statusTone = if (result.status == RunStatus.DONE) StatusTone.SUCCESS else StatusTone.ERROR
@@ -485,6 +495,8 @@ fun FreefallHomeScreen(app: FreefallApp) {
             }
             finalMsg
         } finally {
+            app.powerGuard.taskActive.set(false)
+            app.powerGuard.refresh(context)
             telemetry.close()
         }
     }
@@ -560,12 +572,12 @@ fun FreefallHomeScreen(app: FreefallApp) {
             ) {
                 val apiOk = hasKey || selectedProvider == ProviderKind.CUSTOM
                 Text(
-                    "AX ${if (axConnected) "●" else "○"}  •  CAP ${if (captureActive) "●" else "○"}  •  API ${if (apiOk) "●" else "○"}",
+                    "AX ${if (axConnected) "●" else "○"}  •  CAP ${if (captureActive) "●" else "○"}  •  API ${if (apiOk) "●" else "○"}  •  🔋 ${powerSnap.batteryPct}% • 🌡️ ${powerSnap.thermal.label}",
                     style = MaterialTheme.typography.labelMedium,
                     color = if (setupReady) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primary
                 )
                 Text(
-                    "${modeLabel(mode)} • $currentModel",
+                    "${activeRole.title} • ${modeLabel(mode)}",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -786,6 +798,48 @@ fun FreefallHomeScreen(app: FreefallApp) {
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    Text("Coworker Role: ${activeRole.title}", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        if (activeRole.isCustom) {
+                            TextButton(onClick = {
+                                skillStore.deleteCustomRole(activeRole.id)
+                                customRoles = skillStore.getCustomRoles()
+                                activeRole = skillStore.activeRole()
+                            }) {
+                                Text("Delete")
+                            }
+                        }
+                        TextButton(onClick = { showAddRoleDialog = true }) {
+                            Text("+ Custom Role")
+                        }
+                    }
+                }
+                val allRoles = remember(customRoles) { skillStore.allRoles() }
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    allRoles.forEach { role ->
+                        FilterChip(
+                            selected = activeRole.id == role.id,
+                            onClick = {
+                                skillStore.setActiveRoleId(role.id)
+                                activeRole = role
+                                statusText = "Coworker role: ${role.title}"
+                                statusTone = StatusTone.SUCCESS
+                            },
+                            label = { Text(role.title) }
+                        )
+                    }
+                }
+
+                HorizontalDivider()
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
                     Text("Skills & Flow Recorder", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                     OutlinedButton(
                         enabled = axConnected && runningJob == null,
@@ -999,6 +1053,29 @@ fun FreefallHomeScreen(app: FreefallApp) {
                         }
                     }
                     Text(modeDescription(mode), style = MaterialTheme.typography.bodySmall)
+
+                    HorizontalDivider()
+
+                    Text("Power & Thermal Mode", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        PowerMode.entries.forEach { pm ->
+                            FilterChip(
+                                selected = powerSnap.mode == pm,
+                                onClick = {
+                                    app.powerGuard.setPowerMode(pm)
+                                    app.powerGuard.refresh(context)
+                                },
+                                label = { Text(pm.label) }
+                            )
+                        }
+                    }
+                    Text(
+                        "Eco saves battery & heat (0.5-1.0 FPS). Balanced auto-throttles when Warm or battery <= 15%.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
                 }
             }
         }
@@ -1071,6 +1148,72 @@ fun FreefallHomeScreen(app: FreefallApp) {
             },
             dismissButton = {
                 TextButton(onClick = { showSaveFlowDialog = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
+    if (showAddRoleDialog) {
+        var roleTitle by remember { mutableStateOf("") }
+        var rolePersona by remember { mutableStateOf("") }
+        var strictConfirm by remember { mutableStateOf(false) }
+        AlertDialog(
+            onDismissRequest = { showAddRoleDialog = false },
+            title = { Text("Create Custom Coworker Role") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = roleTitle,
+                        onValueChange = { roleTitle = it },
+                        label = { Text("Role Title") },
+                        placeholder = { Text("e.g. E-commerce Manager") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = rolePersona,
+                        onValueChange = { rolePersona = it },
+                        label = { Text("Expert Instructions") },
+                        placeholder = { Text("How this coworker should think & act...") },
+                        minLines = 3,
+                        maxLines = 5,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Strict confirmation before changes", style = MaterialTheme.typography.bodySmall)
+                        Switch(checked = strictConfirm, onCheckedChange = { strictConfirm = it })
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = roleTitle.isNotBlank() && rolePersona.isNotBlank(),
+                    onClick = {
+                        val created = CoworkerRole(
+                            title = roleTitle.trim(),
+                            personaInstruction = rolePersona.trim(),
+                            strictConfirm = strictConfirm,
+                            isCustom = true
+                        )
+                        skillStore.saveCustomRole(created)
+                        skillStore.setActiveRoleId(created.id)
+                        customRoles = skillStore.getCustomRoles()
+                        activeRole = created
+                        showAddRoleDialog = false
+                        statusText = "Added custom role: ${created.title}"
+                        statusTone = StatusTone.SUCCESS
+                    }
+                ) {
+                    Text("Save Role")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showAddRoleDialog = false }) {
                     Text("Cancel")
                 }
             }

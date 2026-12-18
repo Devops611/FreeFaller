@@ -39,6 +39,10 @@ class ScreenCaptureService : Service() {
     private val gate = FrameGate()
     private val seq = AtomicLong(0)
     private var lastSentS = -1.0
+    private var lastProcessedMs = 0L
+    private var reusableBytes: ByteArray? = null
+    private var reusableBitmap: Bitmap? = null
+    private val reusableBaos = ByteArrayOutputStream(65536)
     private var currentDisplay: DisplayGeometry? = null
     private var screenOffRegistered = false
 
@@ -157,30 +161,43 @@ class ScreenCaptureService : Service() {
         reader.setOnImageAvailableListener({ r ->
             val image = r.acquireLatestImage() ?: return@setOnImageAvailableListener
             try {
+                val app = application as FreefallApp
+                val tuning = app.powerGuard.currentTuning()
+                if (tuning.pausedForHeat) {
+                    ai.freefall.android.control.FreefallAccessibilityService.instance?.overlay?.updateStatus("🌡️ Cooling")
+                    return@setOnImageAvailableListener
+                }
+                val nowMs = android.os.SystemClock.elapsedRealtime()
+                if (nowMs - lastProcessedMs < tuning.captureIntervalMs) {
+                    return@setOnImageAvailableListener
+                }
+                lastProcessedMs = nowMs
+
                 val plane = image.planes[0]
                 val buf = plane.buffer
-                val bytes = ByteArray(buf.remaining())
+                val needed = buf.remaining()
+                val bytes = reusableBytes?.takeIf { it.size == needed } ?: ByteArray(needed).also { reusableBytes = it }
                 buf.get(bytes)
                 val grid = FrameGate.sampleRgba(bytes, shotW, shotH, plane.rowStride)
-                val app = application as FreefallApp
                 val now = app.clock.now()
                 val changedRect = gate.feed(grid, shotW, shotH)
-                if (changedRect == null && (now - lastSentS) < 1.0) return@setOnImageAvailableListener
+                if (changedRect == null && (now - lastSentS) < 1.5) return@setOnImageAvailableListener
 
                 val verdict = SecureFieldMask.check(mapping)
                 if (verdict !is SecureFieldMask.Verdict.Mask) return@setOnImageAvailableListener
 
-                val bmp = Bitmap.createBitmap(shotW, shotH, Bitmap.Config.ARGB_8888)
+                val bmp = reusableBitmap?.takeIf { it.width == shotW && it.height == shotH && !it.isRecycled }
+                    ?: Bitmap.createBitmap(shotW, shotH, Bitmap.Config.ARGB_8888).also { reusableBitmap = it }
                 buf.rewind()
                 bmp.copyPixelsFromBuffer(buf)
                 val masked = SecureFieldMask.applyMask(bmp, verdict.rectsInFrame)
-                val baos = ByteArrayOutputStream()
-                masked.compress(Bitmap.CompressFormat.JPEG, 60, baos)
+                reusableBaos.reset()
+                masked.compress(Bitmap.CompressFormat.JPEG, tuning.jpegQuality, reusableBaos)
                 lastSentS = now
                 app.frameRing.push(
                     ScreenFrame(
                         seq = seq.incrementAndGet(),
-                        jpeg = baos.toByteArray(),
+                        jpeg = reusableBaos.toByteArray(),
                         width = shotW,
                         height = shotH,
                         timestampS = now,

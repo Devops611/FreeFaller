@@ -61,6 +61,10 @@ class AnimatedEyeView(context: Context) : View(context) {
         color = Color.rgb(16, 185, 129)
     }
 
+    private val gazeFrameIntervalMs = 55L
+    private var lastGazeUpdateMs = 0L
+    private var lastPulseUpdateMs = 0L
+
     private val eyePath = Path()
 
     private val blinkRunnable = object : Runnable {
@@ -99,8 +103,12 @@ class AnimatedEyeView(context: Context) : View(context) {
                 repeatCount = ValueAnimator.INFINITE
                 interpolator = AccelerateDecelerateInterpolator()
                 addUpdateListener {
-                    gazePhase = it.animatedValue as Float
-                    invalidate()
+                    val now = System.currentTimeMillis()
+                    if (now - lastGazeUpdateMs >= gazeFrameIntervalMs) {
+                        lastGazeUpdateMs = now
+                        gazePhase = it.animatedValue as Float
+                        invalidate()
+                    }
                 }
                 start()
             }
@@ -112,8 +120,12 @@ class AnimatedEyeView(context: Context) : View(context) {
                 repeatMode = ValueAnimator.REVERSE
                 interpolator = AccelerateDecelerateInterpolator()
                 addUpdateListener {
-                    pulsePhase = it.animatedValue as Float
-                    invalidate()
+                    val now = System.currentTimeMillis()
+                    if (now - lastPulseUpdateMs >= gazeFrameIntervalMs) {
+                        lastPulseUpdateMs = now
+                        pulsePhase = it.animatedValue as Float
+                        invalidate()
+                    }
                 }
                 start()
             }

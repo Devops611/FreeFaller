@@ -73,6 +73,7 @@ class BrainLoop(
     private val onActionExecuted: ((Command, ExecResult, ElementTable?, Mapping?) -> Unit)? = null,
     private val norm1000: Boolean = false,
     private val language: String = "Auto (match user's Bangla, Hindi, or English)",
+    private val rolePersona: String? = null,
     private val firstFrameTimeoutMs: Long = 5000L,
     private val replanPollMs: Long = 100L,
     private val replanMinArea: Double = 0.02,
@@ -341,7 +342,8 @@ class BrainLoop(
             width = frame.width,
             height = frame.height,
             norm1000 = norm1000,
-            language = language
+            language = language,
+            rolePersona = rolePersona
         )
         val userContext = PromptBuilder.buildContext(
             task = task,
