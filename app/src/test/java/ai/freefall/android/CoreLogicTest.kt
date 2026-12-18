@@ -191,7 +191,7 @@ class CoreLogicTest {
         val lines = tableChecked.toPromptLines(mapping)
         assertTrue(lines[0].contains("id=send_btn"))
         assertTrue(lines[0].contains("(clickable)"))
-        assertTrue(lines[2].contains("(checkable,checked)"))
+        assertTrue(lines[2].contains("(checked)"))
 
         val webViewTable = ElementTable(
             mapOf(1 to s1, 2 to s2, 3 to s3, 4 to s1.copy(id = 4, role = "WebView"))
