@@ -14,6 +14,14 @@ class FreefallAccessibilityService : AccessibilityService() {
     var overlay: OverlayController? = null
         private set
 
+    @Volatile
+    var foregroundPackage: String = ""
+        private set
+
+    @Volatile
+    var foregroundClass: String = ""
+        private set
+
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
@@ -23,12 +31,16 @@ class FreefallAccessibilityService : AccessibilityService() {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null) return
+        val pkg = event.packageName?.toString().orEmpty()
+        val role = event.className?.toString().orEmpty()
+        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && pkg.isNotBlank()) {
+            foregroundPackage = pkg
+            if (role.isNotBlank()) foregroundClass = role.substringAfterLast('.')
+        }
+
         val app = application as? FreefallApp ?: return
         val recorder = app.flowRecorder
         if (!recorder.isRecording) return
-
-        val pkg = event.packageName?.toString().orEmpty()
-        val role = event.className?.toString().orEmpty()
         val src = event.source
         val isPassword = src?.isPassword == true || event.isPassword
         val label = (src?.text ?: src?.contentDescription ?: event.text?.firstOrNull() ?: event.contentDescription ?: "")
@@ -74,6 +86,20 @@ class FreefallAccessibilityService : AccessibilityService() {
             }
         }
         return ElementTable.buildFromRoots(roots.toList())
+    }
+
+    fun foregroundSummary(): String? {
+        val pkg = foregroundPackage.ifBlank { rootInActiveWindow?.packageName?.toString().orEmpty() }
+        if (pkg.isBlank()) return null
+        val appLabel = runCatching {
+            val info = packageManager.getApplicationInfo(pkg, 0)
+            packageManager.getApplicationLabel(info).toString().trim()
+        }.getOrNull().orEmpty()
+        val cls = foregroundClass
+        return buildString {
+            if (appLabel.isNotBlank()) append("$appLabel ($pkg)") else append(pkg)
+            if (cls.isNotBlank()) append(" / $cls")
+        }
     }
 
     companion object {

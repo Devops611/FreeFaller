@@ -6,8 +6,10 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ResolveInfo
 import android.graphics.Path
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import android.view.accessibility.AccessibilityNodeInfo
 import ai.freefall.android.brain.Command
 import ai.freefall.android.brain.ExecutionMode
@@ -111,6 +113,8 @@ class ActionExecutor(
             }
             is Command.Say, is Command.Done, is Command.Wait, is Command.Point -> ExecResult(true, "noop")
             is Command.Open -> execOpen(cmd.target)
+            is Command.OpenUri -> execOpenUri(cmd.uri)
+            is Command.OpenSettings -> execOpenSettings(cmd.section)
             is Command.Type -> execTypeFocused(cmd.text)
         }
     }
@@ -143,6 +147,42 @@ class ActionExecutor(
             ExecResult(true, "open")
         }.getOrElse { e ->
             ExecResult(false, "open", e.message ?: "launch_failed")
+        }
+    }
+
+    private fun execOpenUri(rawUri: String): ExecResult {
+        val uriText = rawUri.trim()
+        if (uriText.isEmpty()) return ExecResult(false, "open-uri", "empty_uri")
+        val uri = runCatching { Uri.parse(uriText) }.getOrNull()
+            ?: return ExecResult(false, "open-uri", "invalid_uri")
+        if (uri.scheme.isNullOrBlank()) {
+            return ExecResult(false, "open-uri", "missing_uri_scheme")
+        }
+        val intent = Intent(Intent.ACTION_VIEW, uri).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        return runCatching {
+            service.startActivity(intent)
+            ExecResult(true, "open-uri")
+        }.getOrElse { e ->
+            ExecResult(false, "open-uri", e.message ?: "open_uri_failed")
+        }
+    }
+
+    private fun execOpenSettings(section: String): ExecResult {
+        val action = resolveSettingsAction(section)
+        val intent = if (action == Settings.ACTION_APPLICATION_DETAILS_SETTINGS) {
+            Intent(action, Uri.fromParts("package", service.packageName, null))
+        } else {
+            Intent(action)
+        }.apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        return runCatching {
+            service.startActivity(intent)
+            ExecResult(true, "open-settings")
+        }.getOrElse { e ->
+            ExecResult(false, "open-settings", e.message ?: "open_settings_failed")
         }
     }
 
@@ -249,6 +289,20 @@ class ActionExecutor(
             candidates.firstOrNull { (pkg, _) -> pkg.contains(q, ignoreCase = true) }
                 ?.let { return it.first }
             return null
+        }
+
+        fun resolveSettingsAction(section: String): String = when (section.trim().lowercase()) {
+            "wifi", "wi-fi" -> Settings.ACTION_WIFI_SETTINGS
+            "bluetooth", "bt" -> Settings.ACTION_BLUETOOTH_SETTINGS
+            "accessibility", "ax" -> Settings.ACTION_ACCESSIBILITY_SETTINGS
+            "battery", "power" -> Settings.ACTION_BATTERY_SAVER_SETTINGS
+            "display", "screen" -> Settings.ACTION_DISPLAY_SETTINGS
+            "sound", "audio", "volume" -> Settings.ACTION_SOUND_SETTINGS
+            "location", "gps" -> Settings.ACTION_LOCATION_SOURCE_SETTINGS
+            "security", "privacy" -> Settings.ACTION_SECURITY_SETTINGS
+            "apps", "applications" -> Settings.ACTION_APPLICATION_SETTINGS
+            "app_details", "self" -> Settings.ACTION_APPLICATION_DETAILS_SETTINGS
+            else -> Settings.ACTION_SETTINGS
         }
     }
 }

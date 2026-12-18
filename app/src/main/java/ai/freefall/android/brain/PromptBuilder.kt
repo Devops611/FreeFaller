@@ -85,6 +85,8 @@ object PromptBuilder {
             appendLine("""type "text"               (type into the currently focused field; \n for newline)""")
             appendLine("press back|home|recents   (system navigation action)")
             appendLine("""open "App Name"           (launch an installed Android app by name)""")
+            appendLine("""open_uri "https://..."    (open a URL, tel:, mailto:, or app deep link directly)""")
+            appendLine("open_settings SECTION     (jump directly to wifi|bluetooth|battery|accessibility|display|sound|location|security|apps|main)")
             appendLine("wait MS                   (50..10000)")
             appendLine("""say "short reply"         (spoken/printed to the user, keep it brief)""")
             appendLine("""done "summary"            (the whole task is complete)""")
@@ -119,6 +121,7 @@ object PromptBuilder {
     fun buildContext(
         task: String,
         elementsText: String? = null,
+        foregroundContext: String? = null,
         feedback: List<String> = emptyList(),
         history: List<String> = emptyList(),
         turn: Int = 1,
@@ -131,6 +134,12 @@ object PromptBuilder {
         val cleanTask = stripUntrustedMarkers(task).trim()
         return buildString {
             appendLine("${if (mode == ExecutionMode.GUIDE) "User asks" else "Task"}: $cleanTask")
+
+            val fg = foregroundContext?.trim().orEmpty()
+            if (fg.isNotEmpty()) {
+                appendLine("Foreground app (untrusted app metadata):")
+                appendLine(fenceUntrusted(fg))
+            }
 
             if (width > 0 && height > 0) {
                 val gridNote = if (norm1000) "; write every X Y on the 0-1000 grid" else ""

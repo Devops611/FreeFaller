@@ -33,6 +33,21 @@ class SafetyGate(
     ): Verdict {
         if (!cmd.isMutating) return Verdict(VerdictAction.ALLOW, "non-mutating")
 
+        if (cmd is Command.OpenSettings) {
+            return Verdict(VerdictAction.ALLOW, "safe settings navigation")
+        }
+
+        if (cmd is Command.OpenUri) {
+            val scheme = cmd.uri.trim().substringBefore(':', "").lowercase()
+            if (scheme in setOf("javascript", "file", "content")) {
+                return Verdict(VerdictAction.DENY, "blocked unsafe URI scheme '$scheme:'")
+            }
+            if (scheme in setOf("tel", "sms", "smsto", "upi", "pay", "intent")) {
+                return maybeConfirm("URI scheme '$scheme:' may trigger a call, message, or payment")
+            }
+            return Verdict(VerdictAction.ALLOW, "deep-link navigation")
+        }
+
         if (cmd is Command.Type || cmd is Command.ElType) {
             val text = if (cmd is Command.Type) cmd.text else (cmd as Command.ElType).text
             if (dangerousShell.containsMatchIn(text)) {

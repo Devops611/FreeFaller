@@ -322,7 +322,9 @@ fun FreefallHomeScreen(app: FreefallApp) {
                 }
                 overlay.animateCursorTo(x, hPx * 0.94f, clickRipple = true, durationMs = 180L)
             }
-            is ai.freefall.android.brain.Command.Open -> {
+            is ai.freefall.android.brain.Command.Open,
+            is ai.freefall.android.brain.Command.OpenUri,
+            is ai.freefall.android.brain.Command.OpenSettings -> {
                 overlay.animateCursorTo(wPx * 0.5f, hPx * 0.45f, clickRipple = true, durationMs = 180L)
             }
             else -> {}
@@ -449,6 +451,7 @@ fun FreefallHomeScreen(app: FreefallApp) {
                     overlay?.confirm(summary, verdict.reason) ?: false
                 },
                 elementTableProvider = { axService?.currentElementTable() },
+                foregroundContextProvider = { axService?.foregroundSummary() },
                 onSay = { msg ->
                     voice.speak(msg)
                     scope.launch(Dispatchers.Main.immediate) {

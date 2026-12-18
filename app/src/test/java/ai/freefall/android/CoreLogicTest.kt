@@ -199,4 +199,36 @@ class CoreLogicTest {
         assertTrue(webViewTable.needsVisionFallback())
         assertTrue(ElementTable(emptyMap()).needsVisionFallback())
     }
+
+    @Test
+    fun lineParserAndSafetyGateHandleDeepLinksAndSettings() {
+        val parser = LineParser(width = 720, height = 1280)
+        val res = parser.feed(
+            "open_uri \"https://moboperator.com\"\n" +
+                "open_uri \"tel:+15551234\"\n" +
+                "open_settings wifi\n" +
+                "open_settings\n"
+        )
+        assertEquals(4, res.size)
+        val web = (res[0] as ParseResult.Parsed).command as Command.OpenUri
+        assertEquals("https://moboperator.com", web.uri)
+        val tel = (res[1] as ParseResult.Parsed).command as Command.OpenUri
+        val wifi = (res[2] as ParseResult.Parsed).command as Command.OpenSettings
+        assertEquals("wifi", wifi.section)
+        val main = (res[3] as ParseResult.Parsed).command as Command.OpenSettings
+        assertEquals("main", main.section)
+
+        val gate = SafetyGate(confirmationsEnabled = true)
+        assertEquals(VerdictAction.ALLOW, gate.assess(web).action)
+        assertEquals(VerdictAction.CONFIRM, gate.assess(tel).action)
+        assertEquals(VerdictAction.ALLOW, gate.assess(wifi).action)
+        assertEquals(
+            VerdictAction.DENY,
+            gate.assess(Command.OpenUri("open_uri \"file:///etc/passwd\"", "file:///etc/passwd")).action
+        )
+
+        assertEquals(android.provider.Settings.ACTION_WIFI_SETTINGS, ActionExecutor.resolveSettingsAction("wifi"))
+        assertEquals(android.provider.Settings.ACTION_BLUETOOTH_SETTINGS, ActionExecutor.resolveSettingsAction("bluetooth"))
+        assertEquals(android.provider.Settings.ACTION_SETTINGS, ActionExecutor.resolveSettingsAction("unknown"))
+    }
 }

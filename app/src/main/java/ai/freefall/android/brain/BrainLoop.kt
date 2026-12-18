@@ -67,6 +67,7 @@ class BrainLoop(
     private val executeCommand: suspend (Command, ElementTable?, Mapping?) -> ExecResult,
     private val confirmAction: suspend (Command, Verdict) -> Boolean = { _, _ -> false },
     private val elementTableProvider: () -> ElementTable? = { null },
+    private val foregroundContextProvider: () -> String? = { null },
     private val onSay: ((String) -> Unit)? = null,
     private val onPoint: ((Command.Point) -> Unit)? = null,
     private val onStep: ((turn: Int, text: String) -> Unit)? = null,
@@ -359,6 +360,7 @@ class BrainLoop(
         val userContext = PromptBuilder.buildContext(
             task = task,
             elementsText = table?.toPromptLines(mapping, norm1000 = norm1000)?.joinToString("\n"),
+            foregroundContext = foregroundContextProvider(),
             feedback = feedbackSnapshot,
             history = historySnapshot,
             turn = turn,

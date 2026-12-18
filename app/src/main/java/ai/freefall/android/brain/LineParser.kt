@@ -95,6 +95,16 @@ sealed interface Command {
         override val isGuideSafe: Boolean = false
     }
 
+    data class OpenUri(override val raw: String, val uri: String) : Command {
+        override val isMutating: Boolean = true
+        override val isGuideSafe: Boolean = false
+    }
+
+    data class OpenSettings(override val raw: String, val section: String) : Command {
+        override val isMutating: Boolean = true
+        override val isGuideSafe: Boolean = false
+    }
+
     data class Wait(override val raw: String, val ms: Int) : Command {
         override val isMutating: Boolean = false
         override val isGuideSafe: Boolean = true
@@ -264,6 +274,18 @@ class LineParser(
             "open" -> {
                 val target = parts.getOrNull(1) ?: return ParseResult.Rejected(rawLine, "missing app name")
                 ParseResult.Parsed(Command.Open(rawLine, target))
+            }
+            "open_uri", "uri" -> {
+                val uri = parts.getOrNull(1)?.trim().orEmpty()
+                if (uri.isEmpty()) {
+                    ParseResult.Rejected(rawLine, "missing uri")
+                } else {
+                    ParseResult.Parsed(Command.OpenUri(rawLine, uri))
+                }
+            }
+            "open_settings", "settings" -> {
+                val section = parts.getOrNull(1)?.trim()?.lowercase().orEmpty().ifEmpty { "main" }
+                ParseResult.Parsed(Command.OpenSettings(rawLine, section))
             }
             "wait" -> {
                 val ms = parts.getOrNull(1)?.toIntOrNull()?.coerceIn(50, 10_000)
