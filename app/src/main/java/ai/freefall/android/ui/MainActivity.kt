@@ -18,6 +18,9 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -59,10 +62,13 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import ai.freefall.android.FreefallApp
@@ -149,9 +155,11 @@ class MainActivity : ComponentActivity() {
 
 private enum class StatusTone { NEUTRAL, SUCCESS, ERROR, RUNNING }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun FreefallHomeScreen(app: FreefallApp) {
     val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
     val keyStore = remember(context) { KeyStore(context) }
     val skillStore = remember(context) { SkillStore(context) }
@@ -566,13 +574,31 @@ fun FreefallHomeScreen(app: FreefallApp) {
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Column {
-                Text("MobOperator", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-                Text("moboperator.com • Coworker Control Panel", style = MaterialTheme.typography.bodySmall)
+            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                Text(
+                    "MobOperator",
+                    style = MaterialTheme.typography.headlineMedium,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    "moboperator.com • Coworker Control Panel",
+                    style = MaterialTheme.typography.bodySmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                OutlinedButton(onClick = { setupExpanded = !setupExpanded }) {
-                    Text(if (setupReady) "⚙️ Panel" else "⚙️ Setup")
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                OutlinedButton(
+                    onClick = { setupExpanded = !setupExpanded },
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                ) {
+                    Text(
+                        if (setupReady) "⚙️ Panel" else "⚙️ Setup",
+                        maxLines = 1,
+                        softWrap = false
+                    )
                 }
                 if (captureActive || runningJob != null || liveCallJob != null) {
                     Button(
@@ -581,9 +607,10 @@ fun FreefallHomeScreen(app: FreefallApp) {
                             FreefallAccessibilityService.instance?.overlay?.hide()
                             context.stopService(Intent(context, ScreenCaptureService::class.java))
                         },
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
                     ) {
-                        Text("STOP")
+                        Text("STOP", maxLines = 1, softWrap = false)
                     }
                 }
             }
@@ -594,24 +621,54 @@ fun FreefallHomeScreen(app: FreefallApp) {
             modifier = Modifier.fillMaxWidth(),
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
         ) {
-            Row(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 14.dp, vertical = 10.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 val apiOk = hasKey || selectedProvider == ProviderKind.CUSTOM
-                Text(
-                    "AX ${if (axConnected) "●" else "○"}  •  CAP ${if (captureActive) "●" else "○"}  •  API ${if (apiOk) "●" else "○"}  •  🔋 ${powerSnap.batteryPct}% • 🌡️ ${powerSnap.thermal.label}",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = if (setupReady) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primary
-                )
-                Text(
-                    "${activeRole.title} • ${modeLabel(mode)}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        "AX ${if (axConnected) "●" else "○"}  •  CAP ${if (captureActive) "●" else "○"}  •  API ${if (apiOk) "●" else "○"}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (setupReady) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primary,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                    Text(
+                        "🔋 ${powerSnap.batteryPct}%  •  🌡️ ${powerSnap.thermal.label}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        "Role: ${activeRole.title}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f).padding(end = 8.dp),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        "Mode: ${modeLabel(mode)}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
             }
         }
 
@@ -829,19 +886,32 @@ fun FreefallHomeScreen(app: FreefallApp) {
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("Coworker Role: ${activeRole.title}", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        "Role: ${activeRole.title}",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.weight(1f).padding(end = 6.dp),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
                         if (activeRole.isCustom) {
-                            TextButton(onClick = {
-                                skillStore.deleteCustomRole(activeRole.id)
-                                customRoles = skillStore.getCustomRoles()
-                                activeRole = skillStore.activeRole()
-                            }) {
-                                Text("Delete")
+                            TextButton(
+                                onClick = {
+                                    skillStore.deleteCustomRole(activeRole.id)
+                                    customRoles = skillStore.getCustomRoles()
+                                    activeRole = skillStore.activeRole()
+                                },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                            ) {
+                                Text("Delete", maxLines = 1, softWrap = false)
                             }
                         }
-                        TextButton(onClick = { showAddRoleDialog = true }) {
-                            Text("+ Custom Role")
+                        TextButton(
+                            onClick = { showAddRoleDialog = true },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                        ) {
+                            Text("+ Custom", maxLines = 1, softWrap = false)
                         }
                     }
                 }
@@ -956,11 +1026,66 @@ fun FreefallHomeScreen(app: FreefallApp) {
 
                     SetupRow(
                         title = "Accessibility Service",
-                        subtitle = if (axConnected) "Connected (reads #N elements & taps)" else "Required to read UI & tap",
+                        subtitle = if (axConnected) "Connected (reads #N elements & taps)" else "Greyed out? Tap once in Accessibility, then unlock",
                         ok = axConnected,
                         actionLabel = if (axConnected) "Settings" else "Enable",
                         onAction = { context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
                     )
+
+                    if (!axConnected) {
+                        Card(
+                            modifier = Modifier.fillMaxWidth(),
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    "Unlock Restricted Settings (Android 13-15)",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    "1. Tap 'Enable' above and tap MobOperator once so Android shows 'Restricted setting'.\n" +
+                                        "2. Open App Info -> tap ⋮ (top-right) -> 'Allow restricted settings'.\n" +
+                                        "3. On Realme/OPPO/OnePlus where ⋮ is hidden, allow via ADB or Shizuku:",
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            runCatching {
+                                                context.startActivity(
+                                                    Intent(
+                                                        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                                        Uri.parse("package:${context.packageName}")
+                                                    )
+                                                )
+                                            }
+                                        },
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                                    ) {
+                                        Text("Open App Info", maxLines = 1, softWrap = false)
+                                    }
+                                    OutlinedButton(
+                                        onClick = {
+                                            val cmd = "adb shell appops set ${context.packageName} ACCESS_RESTRICTED_SETTINGS allow"
+                                            clipboard.setText(AnnotatedString(cmd))
+                                            statusText = "Copied ADB unlock command to clipboard."
+                                            statusTone = StatusTone.SUCCESS
+                                        },
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                                    ) {
+                                        Text("Copy ADB Unlock", maxLines = 1, softWrap = false)
+                                    }
+                                }
+                            }
+                        }
+                    }
 
                     HorizontalDivider()
 
@@ -988,9 +1113,10 @@ fun FreefallHomeScreen(app: FreefallApp) {
                         }
                     }
 
-                    Row(
-                        modifier = Modifier.horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         ProviderKind.entries.forEach { kind ->
                             FilterChip(
@@ -1002,7 +1128,7 @@ fun FreefallHomeScreen(app: FreefallApp) {
                                     currentModel = keyStore.getModel(kind)
                                     currentBaseUrl = keyStore.getBaseUrl(kind).orEmpty()
                                 },
-                                label = { Text(kind.displayName) }
+                                label = { Text(kind.displayName, maxLines = 1, softWrap = false) }
                             )
                         }
                     }
@@ -1071,15 +1197,16 @@ fun FreefallHomeScreen(app: FreefallApp) {
                     HorizontalDivider()
 
                     Text("Control Mode", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                    Row(
-                        modifier = Modifier.horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         ExecutionMode.entries.forEach { m ->
                             FilterChip(
                                 selected = mode == m,
                                 onClick = { mode = m },
-                                label = { Text(modeLabel(m)) }
+                                label = { Text(modeLabel(m), maxLines = 1, softWrap = false) }
                             )
                         }
                     }
@@ -1088,9 +1215,10 @@ fun FreefallHomeScreen(app: FreefallApp) {
                     HorizontalDivider()
 
                     Text("Power & Thermal Mode", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                    Row(
-                        modifier = Modifier.horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         PowerMode.entries.forEach { pm ->
                             FilterChip(
@@ -1099,7 +1227,7 @@ fun FreefallHomeScreen(app: FreefallApp) {
                                     app.powerGuard.setPowerMode(pm)
                                     app.powerGuard.refresh(context)
                                 },
-                                label = { Text(pm.label) }
+                                label = { Text(pm.label, maxLines = 1, softWrap = false) }
                             )
                         }
                     }
@@ -1144,9 +1272,10 @@ fun FreefallHomeScreen(app: FreefallApp) {
                     HorizontalDivider()
 
                     Text("Perception Mode", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                    Row(
-                        modifier = Modifier.horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         val labels = mapOf(
                             PerceptionMode.AUTO to "Auto (Hybrid)",
@@ -1157,7 +1286,7 @@ fun FreefallHomeScreen(app: FreefallApp) {
                             FilterChip(
                                 selected = perceptionMode == pm,
                                 onClick = { perceptionMode = pm },
-                                label = { Text(labels[pm] ?: pm.name) }
+                                label = { Text(labels[pm] ?: pm.name, maxLines = 1, softWrap = false) }
                             )
                         }
                     }
