@@ -518,4 +518,32 @@ class BrainLoopTest {
         assertTrue(capturedContexts.last().contains("Recalled past trajectories"))
         assertTrue(capturedContexts.last().contains("Turn on wifi settings"))
     }
+
+    @Test
+    fun unchangedScreenStopsVariedScrollLoop() = runTest {
+        val ring = FrameRing()
+        ring.push(testFrame(seq = 1L, changed = true))
+
+        val provider = FakeProvider(
+            listOf(
+                listOf("drag 240 800 240 200\n"),
+                listOf("drag 240 810 240 210\n"),
+                listOf("drag 240 820 240 220\n"),
+                listOf("drag 240 830 240 230\n"),
+                listOf("drag 240 840 240 240\n")
+            )
+        )
+
+        val loop = BrainLoop(
+            provider = provider,
+            frameRing = ring,
+            decider = LocalDecider(),
+            config = BrainConfig(mode = ExecutionMode.BACKGROUND, maxTurns = 10),
+            executeCommand = { _, _, _ -> ExecResult(ok = true, via = "gesture-swipe") }
+        )
+
+        val result = loop.run("Scroll app drawer to the bottom")
+        assertEquals(RunStatus.STUCK, result.status)
+        assertEquals(4, result.turns)
+    }
 }

@@ -45,6 +45,8 @@ class OverlayController(
     private var pillView: LinearLayout? = null
     private var eyeView: AnimatedEyeView? = null
     private var pillStatusView: TextView? = null
+    private var micButton: Button? = null
+    var onMicAction: (() -> Unit)? = null
     private var confirmView: LinearLayout? = null
     private var pointView: LinearLayout? = null
     private var cursorView: FloatingCursorView? = null
@@ -82,8 +84,35 @@ class OverlayController(
             val statusTv = TextView(service).apply {
                 setTextColor(Color.rgb(167, 243, 208))
                 textSize = 12f
+                setSingleLine(true)
                 maxLines = 1
-                setPadding(0, 0, (12 * density).toInt(), 0)
+                ellipsize = android.text.TextUtils.TruncateAt.END
+                maxWidth = (135 * density).toInt()
+                setPadding(0, 0, (8 * density).toInt(), 0)
+            }
+            val micBg = GradientDrawable().apply {
+                setColor(Color.rgb(14, 116, 144))
+                cornerRadius = 16f * density
+            }
+            val micBtn = Button(service).apply {
+                text = "🎙️"
+                setTextColor(Color.WHITE)
+                background = micBg
+                textSize = 12f
+                setSingleLine(true)
+                maxLines = 1
+                minHeight = 0
+                minimumHeight = 0
+                minWidth = 0
+                minimumWidth = 0
+                setPadding((10 * density).toInt(), (5 * density).toInt(), (10 * density).toInt(), (5 * density).toInt())
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { marginEnd = (6 * density).toInt() }
+                setOnClickListener {
+                    onMicAction?.invoke()
+                }
             }
             val stopBg = GradientDrawable().apply {
                 setColor(Color.rgb(210, 42, 42))
@@ -94,11 +123,13 @@ class OverlayController(
                 setTextColor(Color.WHITE)
                 background = stopBg
                 textSize = 11f
+                setSingleLine(true)
+                maxLines = 1
                 minHeight = 0
                 minimumHeight = 0
                 minWidth = 0
                 minimumWidth = 0
-                setPadding((14 * density).toInt(), (6 * density).toInt(), (14 * density).toInt(), (6 * density).toInt())
+                setPadding((12 * density).toInt(), (5 * density).toInt(), (12 * density).toInt(), (5 * density).toInt())
                 setOnClickListener {
                     killSwitch.trigger("Overlay Stop button")
                     hide()
@@ -110,9 +141,11 @@ class OverlayController(
             }
             container.addView(eye)
             container.addView(statusTv)
+            container.addView(micBtn)
             container.addView(stopBtn)
             eyeView = eye
             pillStatusView = statusTv
+            micButton = micBtn
 
             val params = WindowManager.LayoutParams(
                 WindowManager.LayoutParams.WRAP_CONTENT,
@@ -129,6 +162,18 @@ class OverlayController(
                 wm.addView(container, params)
                 pillView = container
                 applyPillStatusLocked(initialStatus)
+            }
+        }
+    }
+
+    fun setMicListening(listening: Boolean) {
+        runOnMain {
+            val btn = micButton ?: return@runOnMain
+            val density = service.resources.displayMetrics.density
+            btn.text = if (listening) "🔴" else "🎙️"
+            btn.background = GradientDrawable().apply {
+                setColor(if (listening) Color.rgb(217, 119, 6) else Color.rgb(14, 116, 144))
+                cornerRadius = 16f * density
             }
         }
     }

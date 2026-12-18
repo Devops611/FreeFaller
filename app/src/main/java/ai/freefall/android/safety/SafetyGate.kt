@@ -35,7 +35,21 @@ class SafetyGate(
         if (!cmd.isMutating) return Verdict(VerdictAction.ALLOW, "non-mutating")
 
         if (cmd is Command.OpenSettings) {
-            return Verdict(VerdictAction.ALLOW, "safe settings navigation")
+            return Verdict(VerdictAction.ALLOW, "safe settings navigation", fastPath = true)
+        }
+
+        if (cmd is Command.Scroll || cmd is Command.ElScroll) {
+            if (!SensitiveApps.isSensitivePackage(targetPackage)) {
+                return Verdict(VerdictAction.ALLOW, "safe scroll", fastPath = true)
+            }
+        }
+
+        if (cmd is Command.Press && cmd.keys.singleOrNull() in setOf("back", "home", "recents")) {
+            return Verdict(VerdictAction.ALLOW, "safe system navigation", fastPath = true)
+        }
+
+        if (cmd is Command.Open && !SensitiveApps.isSensitivePackage(cmd.target)) {
+            return Verdict(VerdictAction.ALLOW, "safe app launch", fastPath = true)
         }
 
         if (cmd is Command.OpenUri) {

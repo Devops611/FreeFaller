@@ -559,6 +559,60 @@ fun FreefallHomeScreen(app: FreefallApp) {
         return deferred.await()
     }
 
+    LaunchedEffect(axConnected, selectedLang) {
+        val overlay = FreefallAccessibilityService.instance?.overlay ?: return@LaunchedEffect
+        overlay.onMicAction = {
+            scope.launch {
+                if (listeningVoice) {
+                    voice.stopListening()
+                    listeningVoice = false
+                    overlay.setMicListening(false)
+                    overlay.updateStatus("Ready")
+                    return@launch
+                }
+                val granted = ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.RECORD_AUDIO
+                ) == PackageManager.PERMISSION_GRANTED
+                if (!granted) {
+                    audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                    return@launch
+                }
+                // Barge-in: stop ongoing speech/task immediately so user can speak next command
+                voice.stopSpeaking()
+                runningJob?.cancel()
+                runningJob = null
+                liveCallJob?.cancel()
+                liveCallJob = null
+                app.killSwitch.reset()
+
+                overlay.setMicListening(true)
+                overlay.updateStatus("🎙️ Listening...")
+                statusText = "🎙️ Listening (${selectedLang.label})..."
+                statusTone = StatusTone.RUNNING
+
+                val heard = listenOnceSuspend()
+                overlay.setMicListening(false)
+                val spoken = heard.getOrNull()?.trim().orEmpty()
+                if (spoken.isEmpty()) {
+                    overlay.updateStatus("Ready")
+                    statusText = "No speech detected."
+                    statusTone = StatusTone.NEUTRAL
+                    return@launch
+                }
+                taskText = spoken
+                liveLogs.add("🗣️ You: $spoken")
+                runningJob = scope.launch {
+                    try {
+                        executeTaskSuspend(spoken, speakReply = true)
+                    } finally {
+                        runningJob = null
+                    }
+                }
+            }
+        }
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()

@@ -49,6 +49,10 @@ class LocalDecider : Decider {
     ): Double = 0.1
 
     override suspend fun risk(actionText: String, levels: Int): Double {
+        val trimmed = actionText.trim().lowercase()
+        if (trimmed.startsWith("el_scroll ") || trimmed.startsWith("scroll ")) {
+            return 0.0
+        }
         val top = (levels - 1).coerceAtLeast(1)
         if (isRisky(actionText)) return top.toDouble()
         val normalized = normalize(actionText).replace('_', ' ')

@@ -108,6 +108,7 @@ class BrainLoop(
     private var prevTreeHash: String? = null
     private var forceVisionNextTurn: Boolean = false
     private var repeatStreak: Int = 0
+    private var unchangedStreak: Int = 0
     private var recalledMemoryHints: List<String> = emptyList()
     private var lastObservedPackage: String = ""
 
@@ -120,6 +121,7 @@ class BrainLoop(
         prevTreeHash = null
         forceVisionNextTurn = false
         repeatStreak = 0
+        unchangedStreak = 0
         recalledMemoryHints = emptyList()
         lastObservedPackage = ""
     }
@@ -728,6 +730,11 @@ class BrainLoop(
         }
         val treeChanged = treeHashBefore != null && treeHashAfter != null && treeHashBefore != treeHashAfter
         val moved = treeChanged || (frameRing.changes > changes0)
+        if (!moved) {
+            unchangedStreak++
+        } else {
+            unchangedStreak = 0
+        }
         if (acts == prevActions && !moved) {
             repeatStreak++
         } else {
@@ -738,12 +745,20 @@ class BrainLoop(
         if (repeatBlocked.size == acts.size) {
             return ("skipped a third attempt at the same actions: " + repeatBlocked.joinToString("; ")).take(300)
         }
+        if (unchangedStreak >= 4) {
+            return "Screen state did not change for 4 consecutive turns (likely reached the end of the list or target unresponsive)."
+        }
         if (repeatStreak == 1) {
             forceVisionNextTurn = true
             feedback.add(
                 "Screen state did not change after repeating: ${safeActs.joinToString("; ")}. " +
                     "Switch strategy (e.g. scroll, press back, or use Vision coordinates) or say what is blocking you. " +
                     "The same actions again will be skipped."
+            )
+        } else if (unchangedStreak == 2) {
+            forceVisionNextTurn = true
+            feedback.add(
+                "The screen did not move for 2 turns. If you are scrolling, you have reached the end of the list — stop scrolling and finish with done \"summary\"."
             )
         }
         return null

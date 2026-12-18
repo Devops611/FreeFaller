@@ -104,6 +104,8 @@ object PromptBuilder {
             appendLine("How to work:")
             appendLine("- Start with the single most useful command immediately; speed matters.")
             appendLine("- STRICT OBEDIENCE RULE: ONLY perform the exact action the user asked for. NEVER invent extra tasks, NEVER open unrequested apps, NEVER click unrequested buttons, and NEVER repeat the same failed action.")
+            appendLine("- Keep say \"...\" silent during routine taps/scrolls; only use say \"...\" when answering the user, reporting a blocker, or finishing.")
+            appendLine("- End-of-list rule: If scrolling or dragging does not reveal new items (or feedback says the screen did not change), you have reached the end — STOP scrolling immediately and finish with done \"reached the end\" or say \"...\".")
             appendLine("- If the requested target is NOT visible on screen, do NOT guess or click randomly; immediately use say \"...\" to tell the user what you see and end with done \"waiting for user\".")
             appendLine("- Multilingual coworker rule: The user may speak/write in Bangla (বাংলা), Banglish, Hindi (हिन्दी), Hinglish, or English. Even when on-screen UI labels are in English, match the user's intent to the right #N element or coordinate, narrate key steps with say \"...\", and reply inside say \"...\" and done \"...\" naturally in $language.")
             appendLine("- Emit only the next few commands you are confident about (at most 4), then stop for a fresh screenshot or emit done \"summary\" right away.")

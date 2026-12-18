@@ -13,6 +13,7 @@ import ai.freefall.android.control.ElementTable
 import ai.freefall.android.control.Mapping
 import ai.freefall.android.providers.AnthropicProvider
 import ai.freefall.android.providers.GeminiProvider
+import ai.freefall.android.providers.LocalDecider
 import ai.freefall.android.providers.OpenAiResponsesProvider
 import ai.freefall.android.providers.OpenRouterProvider
 import ai.freefall.android.safety.SafetyGate
@@ -274,5 +275,21 @@ class CoreLogicTest {
         assertEquals(500, click.x)
         assertEquals(900, click.y)
         assertTrue(res[3] is ParseResult.Rejected)
+    }
+
+    @Test
+    fun scrollAndNavigationFastPathNeverTriggerForwardRiskConfirm() = kotlinx.coroutines.test.runTest {
+        val gate = SafetyGate(confirmationsEnabled = true)
+        val decider = LocalDecider()
+
+        val elScroll = Command.ElScroll("el_scroll #3 forward", 3, forward = true)
+        val scrollVerdict = gate.assess(elScroll, targetPackage = "com.google.android.youtube")
+        assertEquals(VerdictAction.ALLOW, scrollVerdict.action)
+        assertTrue(scrollVerdict.fastPath)
+        assertEquals(0.0, decider.risk("el_scroll #3 forward"), 0.001)
+
+        val backVerdict = gate.assess(Command.Press("press back", listOf("back")))
+        assertEquals(VerdictAction.ALLOW, backVerdict.action)
+        assertTrue(backVerdict.fastPath)
     }
 }
