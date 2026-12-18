@@ -369,6 +369,9 @@ class BrainLoop(
         val feedbackSnapshot = synchronized(feedback) { feedback.toList() }
         val historySnapshot = synchronized(history) { history.toList() }
 
+        val fgContext = foregroundContextProvider()
+        val isTerminalApp = PromptBuilder.isTerminalContext(table?.primaryPackage().orEmpty(), fgContext)
+
         val systemPrompt = PromptBuilder.systemPrompt(
             mode = config.mode,
             hasElements = table != null && table.ids.isNotEmpty(),
@@ -376,12 +379,13 @@ class BrainLoop(
             height = frame.height,
             norm1000 = norm1000,
             language = language,
-            rolePersona = rolePersona
+            rolePersona = rolePersona,
+            isTerminalApp = isTerminalApp
         )
         val userContext = PromptBuilder.buildContext(
             task = task,
             elementsText = table?.toPromptLines(mapping, norm1000 = norm1000)?.joinToString("\n"),
-            foregroundContext = foregroundContextProvider(),
+            foregroundContext = fgContext,
             memoryHints = recalledMemoryHints,
             feedback = feedbackSnapshot,
             history = historySnapshot,

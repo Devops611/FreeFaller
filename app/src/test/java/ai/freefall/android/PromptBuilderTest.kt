@@ -188,6 +188,25 @@ class PromptBuilderTest {
         assertEquals(1, countOccurrences(fgCtx, PromptBuilder.UNTRUSTED_END))
     }
 
+    @Test
+    fun terminalAppForcesEnglishPromptAndTerminalRule() {
+        assertTrue(PromptBuilder.isTerminalContext("com.termux"))
+        assertTrue(PromptBuilder.isTerminalContext("", "Termux (com.termux) / TermuxActivity"))
+        assertFalse(PromptBuilder.isTerminalContext("com.whatsapp", "WhatsApp (com.whatsapp)"))
+
+        val termPrompt = PromptBuilder.systemPrompt(
+            mode = ExecutionMode.BACKGROUND,
+            hasElements = false,
+            width = 720,
+            height = 1280,
+            language = "Bangla (বাংলা)",
+            isTerminalApp = true
+        )
+        assertTrue(termPrompt.contains("TERMINAL APP RULE"))
+        assertTrue(termPrompt.contains("naturally in English."))
+        assertFalse(termPrompt.contains("naturally in Bangla"))
+    }
+
     private fun countOccurrences(haystack: String, needle: String): Int {
         var count = 0
         var idx = 0
