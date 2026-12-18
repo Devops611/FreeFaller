@@ -89,6 +89,9 @@ class SkillFlowTest {
             taskActive = true
         )
         assertEquals(850L, lowBat.captureIntervalMs)
+        assertEquals(67, PowerGuard.computeBatteryPct(67, 100))
+        assertEquals(50, PowerGuard.computeBatteryPct(5, 10))
+        assertEquals(null, PowerGuard.computeBatteryPct(-1, 100))
 
         val hot = PowerGuard.effectiveConfig(
             PowerSnapshot(mode = PowerMode.FAST, thermal = ThermalState.HOT),

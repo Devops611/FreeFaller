@@ -1,6 +1,9 @@
 package ai.freefall.android.safety
 
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.os.BatteryManager
 import android.os.Build
 import android.os.PowerManager
@@ -8,6 +11,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.roundToInt
 
 enum class PowerMode(val label: String) {
     ECO("Eco (Cool)"),
@@ -48,16 +52,55 @@ class PowerGuard {
     @Volatile
     private var thermalListenerRegistered = false
 
+    @Volatile
+    private var batteryReceiverRegistered = false
+
+    private val batteryReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (context == null || intent == null) return
+            when (intent.action) {
+                Intent.ACTION_BATTERY_CHANGED -> {
+                    val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+                    val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, -1)
+                    val pct = computeBatteryPct(level, scale)
+                    if (pct != null) {
+                        _snapshot.value = _snapshot.value.copy(batteryPct = pct)
+                    }
+                }
+                PowerManager.ACTION_POWER_SAVE_MODE_CHANGED -> {
+                    val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+                    if (pm != null) {
+                        _snapshot.value = _snapshot.value.copy(powerSave = pm.isPowerSaveMode)
+                    }
+                }
+            }
+        }
+    }
+
     fun setPowerMode(mode: PowerMode) {
         _snapshot.value = _snapshot.value.copy(mode = mode)
     }
 
     fun attach(context: Context) {
-        if (thermalListenerRegistered) return
         val appCtx = context.applicationContext
         val pm = appCtx.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
         refreshBattery(appCtx, pm)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        if (!batteryReceiverRegistered) {
+            runCatching {
+                val filter = IntentFilter().apply {
+                    addAction(Intent.ACTION_BATTERY_CHANGED)
+                    addAction(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED)
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    appCtx.registerReceiver(batteryReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+                } else {
+                    @Suppress("UnspecifiedRegisterReceiverFlag")
+                    appCtx.registerReceiver(batteryReceiver, filter)
+                }
+                batteryReceiverRegistered = true
+            }
+        }
+        if (!thermalListenerRegistered && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             runCatching {
                 pm.addThermalStatusListener(appCtx.mainExecutor) { status ->
                     val state = when {
@@ -79,8 +122,18 @@ class PowerGuard {
     }
 
     private fun refreshBattery(context: Context, pm: PowerManager) {
+        val sticky = runCatching {
+            context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        }.getOrNull()
+        val stickyPct = sticky?.let {
+            computeBatteryPct(
+                it.getIntExtra(BatteryManager.EXTRA_LEVEL, -1),
+                it.getIntExtra(BatteryManager.EXTRA_SCALE, -1)
+            )
+        }
         val bm = context.getSystemService(Context.BATTERY_SERVICE) as? BatteryManager
-        val pct = bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)?.takeIf { it in 0..100 } ?: 100
+        val propPct = bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)?.takeIf { it in 0..100 }
+        val pct = stickyPct ?: propPct ?: _snapshot.value.batteryPct
         val powerSave = pm.isPowerSaveMode
         _snapshot.value = _snapshot.value.copy(batteryPct = pct, powerSave = powerSave)
     }
@@ -89,6 +142,11 @@ class PowerGuard {
         effectiveConfig(_snapshot.value, taskActive = taskActive.get())
 
     companion object {
+        fun computeBatteryPct(level: Int, scale: Int): Int? {
+            if (level < 0 || scale <= 0) return null
+            return ((level * 100.0) / scale).roundToInt().coerceIn(0, 100)
+        }
+
         fun effectiveConfig(snap: PowerSnapshot, taskActive: Boolean): CaptureTuning {
             if (snap.thermal == ThermalState.HOT) {
                 return CaptureTuning(captureIntervalMs = 3000L, maxEdge = 720, jpegQuality = 45, pausedForHeat = true)
