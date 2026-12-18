@@ -101,7 +101,7 @@ class SkillFlowTest {
     @Test
     fun skillStoreSupportsBuiltInAndCustomRoles() {
         val store = InMemorySkillStorage()
-        assertEquals(10, BuiltInRoles.all.size)
+        assertEquals(10, BuiltInRoles.defaults.size)
         assertTrue(store.allRoles().any { it.title == "DevOps" })
         assertTrue(store.allRoles().any { it.title == "Security Expert" })
         assertTrue(store.allRoles().any { it.title == "Senior Software Engineer" })
