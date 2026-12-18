@@ -16,6 +16,20 @@ object InstantCommands {
             "go back", "back", "পিছনে যাও", "ব্যাক", "पीछे जाओ", "वापस जाओ" -> listOf("press back")
             "go home", "home", "হোমে যাও", "হোম", "होम जाओ", "होम" -> listOf("press home")
             "recents", "recent apps", "রিসেন্ট", "रीसेंट" -> listOf("press recents")
+            "notifications", "open notifications", "show notifications", "নোটিফিকেশন", "নটিফিকেশন খোলো", "नोटिफिकेशन" ->
+                listOf("press notifications")
+            "quick settings", "open quick settings", "কুইক সেটিংস", "क्विक सेटिंग्स" ->
+                listOf("press quick_settings")
+            "open wifi", "wifi settings", "open wi-fi", "ওয়াইফাই", "ওয়াইফাই সেটিংস", "वाईफाई" ->
+                listOf("open_settings wifi")
+            "open bluetooth", "bluetooth settings", "ব্লুটুথ", "ব্লুটুথ সেটিংস", "ब्लूटूथ" ->
+                listOf("open_settings bluetooth")
+            "play music", "pause music", "play pause", "গান চালাও", "গান থামাও", "गाना चलाओ" ->
+                listOf("media toggle")
+            "next song", "next track", "পরের গান", "अगला गाना" ->
+                listOf("media next")
+            "previous song", "prev track", "আগের গান", "पिछला गाना" ->
+                listOf("media prev")
             "নিচে স্ক্রল", "নিচে যাও", "नीचे स्क्रॉल", "नीचे जाओ" ->
                 listOf("scroll ${frameWidth / 2} ${frameHeight / 2} 0 -360")
             "উপরে স্ক্রল", "উপরে যাও", "ऊपर स्क्रॉल", "ऊपर जाओ" ->

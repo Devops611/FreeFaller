@@ -2,14 +2,19 @@ package ai.freefall.android.control
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ResolveInfo
 import android.graphics.Path
+import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.view.KeyEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import ai.freefall.android.brain.Command
 import ai.freefall.android.brain.ExecutionMode
@@ -108,14 +113,54 @@ class ActionExecutor(
                     "back" -> ExecResult(service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK), "ax-global")
                     "home" -> ExecResult(service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME), "ax-global")
                     "recents" -> ExecResult(service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_RECENTS), "ax-global")
+                    "notifications" -> ExecResult(service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_NOTIFICATIONS), "ax-global")
+                    "quick_settings" -> ExecResult(service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_QUICK_SETTINGS), "ax-global")
                     else -> ExecResult(false, "none", "unsupported key chord on Android without custom IME")
                 }
+            }
+            is Command.Media -> execMedia(cmd.action)
+            is Command.CopyText -> execCopy(cmd.text)
+            is Command.ElPaste -> execElement(cmd.id, table) { snap ->
+                snap.node?.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+                val ok = snap.node?.performAction(AccessibilityNodeInfo.ACTION_PASTE) == true
+                ExecResult(ok, "ax-paste", if (ok) null else "ax_paste_failed")
             }
             is Command.Say, is Command.Done, is Command.Wait, is Command.Point -> ExecResult(true, "noop")
             is Command.Open -> execOpen(cmd.target)
             is Command.OpenUri -> execOpenUri(cmd.uri)
             is Command.OpenSettings -> execOpenSettings(cmd.section)
             is Command.Type -> execTypeFocused(cmd.text)
+        }
+    }
+
+    private fun execMedia(action: String): ExecResult {
+        val keyCode = when (action.lowercase()) {
+            "play" -> KeyEvent.KEYCODE_MEDIA_PLAY
+            "pause" -> KeyEvent.KEYCODE_MEDIA_PAUSE
+            "toggle" -> KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE
+            "next" -> KeyEvent.KEYCODE_MEDIA_NEXT
+            "prev", "previous" -> KeyEvent.KEYCODE_MEDIA_PREVIOUS
+            else -> return ExecResult(false, "media", "unsupported_media_action: $action")
+        }
+        val am = service.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+            ?: return ExecResult(false, "media", "audio_manager_unavailable")
+        return runCatching {
+            am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, keyCode))
+            am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, keyCode))
+            ExecResult(true, "media-$action")
+        }.getOrElse { e ->
+            ExecResult(false, "media", e.message ?: "media_dispatch_failed")
+        }
+    }
+
+    private fun execCopy(text: String): ExecResult {
+        val cm = service.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+            ?: return ExecResult(false, "clipboard", "clipboard_unavailable")
+        return runCatching {
+            cm.setPrimaryClip(ClipData.newPlainText("MobOperator", text))
+            ExecResult(true, "clipboard-copy")
+        }.getOrElse { e ->
+            ExecResult(false, "clipboard", e.message ?: "clipboard_copy_failed")
         }
     }
 

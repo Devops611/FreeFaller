@@ -18,7 +18,8 @@ data class Verdict(
  * 4. Risk floor / Decider scoring
  */
 class SafetyGate(
-    private val confirmationsEnabled: Boolean = true
+    private val confirmationsEnabled: Boolean = true,
+    private val strictConfirm: Boolean = false
 ) {
     private val riskyWords = setOf(
         "send", "submit", "pay", "purchase", "buy", "checkout", "confirm order",
@@ -82,6 +83,10 @@ class SafetyGate(
         }
         if (riskyWords.any { it in normLabel }) {
             return maybeConfirm("target element '$targetLabel' looks irreversible")
+        }
+
+        if (strictConfirm && (cmd is Command.Click || cmd is Command.LongClick || cmd is Command.Type || cmd is Command.ElType || cmd is Command.OpenUri)) {
+            return maybeConfirm("strict role requires confirmation before ${cmd::class.simpleName}")
         }
 
         if (cmd is Command.ElPress || cmd is Command.ElLongPress || cmd is Command.ElType) {

@@ -29,13 +29,17 @@ data class RecordedStep(
     val packageName: String,
     val role: String,
     val label: String,
-    val text: String = ""
+    val text: String = "",
+    val viewId: String = ""
 ) {
-    fun describe(): String = when (action) {
-        "open" -> "Open app '$packageName'"
-        "type" -> "Type into '$label' (${role}) in $packageName"
-        "scroll" -> "Scroll in $packageName"
-        else -> if (label.isNotBlank()) "Tap '$label' ($role) in $packageName" else "Tap $role in $packageName"
+    fun describe(): String {
+        val idHint = if (viewId.isNotBlank()) " [id=$viewId]" else ""
+        return when (action) {
+            "open" -> "Open app '$packageName'"
+            "type" -> "Type into '$label' (${role})$idHint in $packageName"
+            "scroll" -> "Scroll in $packageName"
+            else -> if (label.isNotBlank()) "Tap '$label' ($role)$idHint in $packageName" else "Tap $role$idHint in $packageName"
+        }
     }
 }
 
@@ -101,13 +105,15 @@ class FlowRecorder {
         role: String,
         label: String,
         text: String = "",
-        isPassword: Boolean = false
+        isPassword: Boolean = false,
+        viewId: String = ""
     ) {
         if (!isRecording || packageName.isBlank()) return
         if (packageName == "com.moboperator.android") return
 
         val safeLabel = if (isPassword) "[password]" else label.trim().take(60)
         val safeText = if (isPassword) "" else text.trim().take(80)
+        val safeViewId = viewId.substringAfterLast(":id/", viewId).substringAfterLast('/', viewId).trim().take(48)
 
         synchronized(steps) {
             if (packageName != lastApp && action != "open") {
@@ -119,7 +125,8 @@ class FlowRecorder {
                 packageName = packageName,
                 role = role.substringAfterLast('.').ifBlank { "View" },
                 label = safeLabel,
-                text = safeText
+                text = safeText,
+                viewId = safeViewId
             )
             // Coalesce consecutive typing/scroll events on the same target
             val prev = steps.lastOrNull()
@@ -332,6 +339,48 @@ object BuiltInSkills {
             categoryName = SkillCategory.PRODUCTIVITY.name,
             description = "Check phone battery usage in Settings",
             promptGuide = "Open Settings, open Battery, read the battery percentage and status via say, and stop."
+        ),
+        CoworkerSkill(
+            id = "builtin_launcher_finder",
+            name = "Launcher Smart Finder",
+            categoryName = SkillCategory.PRODUCTIVITY.name,
+            description = "Find & open any app without blind drawer scrolling",
+            promptGuide = "Use open \"App Name\" directly first; if needed, use the launcher search bar instead of repeatedly dragging the app drawer."
+        ),
+        CoworkerSkill(
+            id = "builtin_wifi_troubleshoot",
+            name = "Wi-Fi Troubleshooter",
+            categoryName = SkillCategory.PRODUCTIVITY.name,
+            description = "Jump directly to Wi-Fi settings & report connection",
+            promptGuide = "Use open_settings wifi, inspect the active network state and signal/errors, summarize via say, and finish with done."
+        ),
+        CoworkerSkill(
+            id = "builtin_social_drafter",
+            name = "Social Post Drafter",
+            categoryName = SkillCategory.COMMUNICATION.name,
+            description = "Draft post/caption & pause before publishing",
+            promptGuide = "Open the target social app, fill the caption/post field using #N element commands, then STOP and ask for user confirmation before tapping Post or Publish."
+        ),
+        CoworkerSkill(
+            id = "builtin_screen_reader",
+            name = "Screen Summarizer",
+            categoryName = SkillCategory.PRODUCTIVITY.name,
+            description = "Read and summarize the current screen without tapping",
+            promptGuide = "Read the current screen elements and screenshot carefully without clicking anything; answer concisely via say and finish immediately with done."
+        ),
+        CoworkerSkill(
+            id = "builtin_form_filler",
+            name = "Smart Form Filler",
+            categoryName = SkillCategory.PRODUCTIVITY.name,
+            description = "Fill visible form fields and stop before Submit",
+            promptGuide = "Fill each visible #N editable field accurately with type #N, then stop before clicking Submit/Confirm/Pay and tell the user via say."
+        ),
+        CoworkerSkill(
+            id = "builtin_notification_triage",
+            name = "Notification Triage",
+            categoryName = SkillCategory.COMMUNICATION.name,
+            description = "Open notification shade and summarize recent alerts",
+            promptGuide = "Run press notifications, inspect the top notifications, summarize what matters via say, and finish with done."
         )
     )
 }

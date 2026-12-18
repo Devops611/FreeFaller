@@ -124,5 +124,7 @@ class SkillFlowTest {
 
         store.deleteCustomRole(customRole.id)
         assertEquals("General Coworker", store.activeRole().title)
+        assertTrue(ai.freefall.android.skills.BuiltInSkills.defaults.size >= 10)
+        assertTrue(ai.freefall.android.skills.BuiltInSkills.defaults.any { it.id == "builtin_launcher_finder" })
     }
 }

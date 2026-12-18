@@ -452,14 +452,19 @@ fun FreefallHomeScreen(app: FreefallApp) {
                 frameRing = app.frameRing,
                 decider = LocalDecider(),
                 config = BrainConfig(mode = mode, perceptionMode = perceptionMode),
-                safetyGate = SafetyGate(confirmationsEnabled = true),
+                safetyGate = SafetyGate(confirmationsEnabled = true, strictConfirm = activeRole.strictConfirm),
                 killSwitch = app.killSwitch,
                 clock = app.clock,
                 telemetry = telemetry,
                 executeCommand = { cmd, table, mapping ->
                     animateCursorForCommand(overlay, cmd, table, mapping)
-                    executor?.execute(cmd, table, mapping)
-                        ?: ExecResult(false, "none", "AccessibilityService not connected")
+                    if (cmd.isMutating) overlay?.setTouchThrough(true)
+                    try {
+                        executor?.execute(cmd, table, mapping)
+                            ?: ExecResult(false, "none", "AccessibilityService not connected")
+                    } finally {
+                        if (cmd.isMutating) overlay?.setTouchThrough(false)
+                    }
                 },
                 confirmAction = { cmd, verdict ->
                     val isPasswordField = verdict.reason.contains("password", ignoreCase = true)

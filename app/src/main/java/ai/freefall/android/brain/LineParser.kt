@@ -105,6 +105,21 @@ sealed interface Command {
         override val isGuideSafe: Boolean = false
     }
 
+    data class Media(override val raw: String, val action: String) : Command {
+        override val isMutating: Boolean = true
+        override val isGuideSafe: Boolean = false
+    }
+
+    data class CopyText(override val raw: String, val text: String) : Command {
+        override val isMutating: Boolean = false
+        override val isGuideSafe: Boolean = false
+    }
+
+    data class ElPaste(override val raw: String, val id: Int) : Command {
+        override val isMutating: Boolean = true
+        override val isGuideSafe: Boolean = false
+    }
+
     data class Wait(override val raw: String, val ms: Int) : Command {
         override val isMutating: Boolean = false
         override val isGuideSafe: Boolean = true
@@ -311,7 +326,29 @@ class LineParser(
                     ParseResult.Parsed(Command.Point(rawLine, x, y, parts.getOrNull(3)))
                 }
             }
-            "back", "home", "recents" -> ParseResult.Parsed(Command.Press(rawLine, listOf(verb)))
+            "back", "home", "recents", "notifications", "quick_settings" ->
+                ParseResult.Parsed(Command.Press(rawLine, listOf(verb)))
+            "media" -> {
+                val act = parts.getOrNull(1)?.trim()?.lowercase().orEmpty()
+                if (act !in setOf("play", "pause", "toggle", "next", "prev", "previous")) {
+                    ParseResult.Rejected(rawLine, "expected play|pause|next|prev")
+                } else {
+                    ParseResult.Parsed(Command.Media(rawLine, act))
+                }
+            }
+            "copy", "clipboard" -> {
+                val text = parts.getOrNull(1) ?: return ParseResult.Rejected(rawLine, "missing text")
+                ParseResult.Parsed(Command.CopyText(rawLine, text))
+            }
+            "paste", "el_paste" -> {
+                val arg = parts.getOrNull(1) ?: return ParseResult.Rejected(rawLine, "missing #N")
+                if (!arg.startsWith("#")) return ParseResult.Rejected(rawLine, "paste requires #N")
+                val id = arg.drop(1).toIntOrNull() ?: return ParseResult.Rejected(rawLine, "bad element id")
+                if (validElementIds.isNotEmpty() && id !in validElementIds) {
+                    return ParseResult.Rejected(rawLine, "element #$id not in table")
+                }
+                ParseResult.Parsed(Command.ElPaste(rawLine, id))
+            }
             else -> ParseResult.Prose(rawLine)
         }
     }

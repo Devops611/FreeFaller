@@ -43,17 +43,18 @@ class FreefallAccessibilityService : AccessibilityService() {
         if (!recorder.isRecording) return
         val src = event.source
         val isPassword = src?.isPassword == true || event.isPassword
+        val viewId = src?.viewIdResourceName.orEmpty()
         val label = (src?.text ?: src?.contentDescription ?: event.text?.firstOrNull() ?: event.contentDescription ?: "")
             .toString()
             .trim()
 
         when (event.eventType) {
             AccessibilityEvent.TYPE_VIEW_CLICKED ->
-                recorder.recordEvent("click", pkg, role, label, isPassword = isPassword)
+                recorder.recordEvent("click", pkg, role, label, isPassword = isPassword, viewId = viewId)
             AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED ->
-                recorder.recordEvent("type", pkg, role, label, text = event.text?.joinToString(" ").orEmpty(), isPassword = isPassword)
+                recorder.recordEvent("type", pkg, role, label, text = event.text?.joinToString(" ").orEmpty(), isPassword = isPassword, viewId = viewId)
             AccessibilityEvent.TYPE_VIEW_SCROLLED ->
-                recorder.recordEvent("scroll", pkg, role, label, isPassword = isPassword)
+                recorder.recordEvent("scroll", pkg, role, label, isPassword = isPassword, viewId = viewId)
         }
     }
 

@@ -292,4 +292,31 @@ class CoreLogicTest {
         assertEquals(VerdictAction.ALLOW, backVerdict.action)
         assertTrue(backVerdict.fastPath)
     }
+
+    @Test
+    fun instantAndParserSupportOsMediaClipboardAndStrictConfirm() {
+        assertEquals(listOf("open_settings wifi"), InstantCommands.match("open wifi", 1080, 2400))
+        assertEquals(listOf("open_settings bluetooth"), InstantCommands.match("open bluetooth", 1080, 2400))
+        assertEquals(listOf("press notifications"), InstantCommands.match("notifications", 1080, 2400))
+        assertEquals(listOf("media toggle"), InstantCommands.match("play music", 1080, 2400))
+
+        val parser = LineParser(width = 720, height = 1280, validElementIds = setOf(4))
+        val res = parser.feed(
+            "notifications\n" +
+                "quick_settings\n" +
+                "media next\n" +
+                "copy \"hello world\"\n" +
+                "paste #4\n"
+        )
+        assertEquals(5, res.size)
+        assertEquals(listOf("notifications"), ((res[0] as ParseResult.Parsed).command as Command.Press).keys)
+        assertEquals(listOf("quick_settings"), ((res[1] as ParseResult.Parsed).command as Command.Press).keys)
+        assertEquals("next", ((res[2] as ParseResult.Parsed).command as Command.Media).action)
+        assertEquals("hello world", ((res[3] as ParseResult.Parsed).command as Command.CopyText).text)
+        assertEquals(4, ((res[4] as ParseResult.Parsed).command as Command.ElPaste).id)
+
+        val strictGate = SafetyGate(confirmationsEnabled = true, strictConfirm = true)
+        assertEquals(VerdictAction.CONFIRM, strictGate.assess(Command.Click("click 100 200", 100, 200)).action)
+        assertEquals(VerdictAction.ALLOW, strictGate.assess(Command.OpenSettings("open_settings wifi", "wifi")).action)
+    }
 }

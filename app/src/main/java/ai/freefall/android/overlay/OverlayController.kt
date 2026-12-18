@@ -10,7 +10,9 @@ import android.graphics.drawable.GradientDrawable
 import android.os.Handler
 import android.os.Looper
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.WindowManager
 import android.view.animation.DecelerateInterpolator
 import android.widget.Button
@@ -43,6 +45,7 @@ class OverlayController(
     private val overlayScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     private var pillView: LinearLayout? = null
+    private var pillParams: WindowManager.LayoutParams? = null
     private var eyeView: AnimatedEyeView? = null
     private var pillStatusView: TextView? = null
     private var micButton: Button? = null
@@ -161,8 +164,58 @@ class OverlayController(
             runCatching {
                 wm.addView(container, params)
                 pillView = container
+                pillParams = params
+                val touchSlop = ViewConfiguration.get(service).scaledTouchSlop
+                var downRawX = 0f
+                var downRawY = 0f
+                var startX = 0
+                var startY = 0
+                var dragging = false
+                val dragListener = View.OnTouchListener { _, ev ->
+                    when (ev.actionMasked) {
+                        MotionEvent.ACTION_DOWN -> {
+                            downRawX = ev.rawX
+                            downRawY = ev.rawY
+                            startX = params.x
+                            startY = params.y
+                            dragging = false
+                            true
+                        }
+                        MotionEvent.ACTION_MOVE -> {
+                            val dx = ev.rawX - downRawX
+                            val dy = ev.rawY - downRawY
+                            if (!dragging && (kotlin.math.abs(dx) > touchSlop || kotlin.math.abs(dy) > touchSlop)) {
+                                dragging = true
+                            }
+                            if (dragging) {
+                                // Gravity.END means larger x moves left
+                                params.x = (startX - dx.toInt()).coerceAtLeast(0)
+                                params.y = (startY + dy.toInt()).coerceAtLeast(0)
+                                runCatching { wm.updateViewLayout(container, params) }
+                            }
+                            true
+                        }
+                        else -> dragging
+                    }
+                }
+                eye.setOnTouchListener(dragListener)
+                statusTv.setOnTouchListener(dragListener)
                 applyPillStatusLocked(initialStatus)
             }
+        }
+    }
+
+    fun setTouchThrough(enabled: Boolean) {
+        runOnMain {
+            val pv = pillView ?: return@runOnMain
+            val lp = pillParams ?: return@runOnMain
+            pv.alpha = if (enabled) 0.25f else 1f
+            lp.flags = if (enabled) {
+                lp.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+            } else {
+                lp.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
+            }
+            runCatching { wm.updateViewLayout(pv, lp) }
         }
     }
 

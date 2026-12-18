@@ -82,6 +82,18 @@ sealed interface ToolAction {
     @Serializable
     @SerialName("point")
     data class Point(val x: Int, val y: Int, val label: String? = null) : ToolAction
+
+    @Serializable
+    @SerialName("media")
+    data class Media(val action: String) : ToolAction
+
+    @Serializable
+    @SerialName("copy")
+    data class CopyText(val text: String) : ToolAction
+
+    @Serializable
+    @SerialName("el_paste")
+    data class ElPaste(val id: Int) : ToolAction
 }
 
 object ToolCallParser {
@@ -139,6 +151,9 @@ object ToolCallParser {
             is ToolAction.Say -> Command.Say(rawLine, action.text)
             is ToolAction.Done -> Command.Done(rawLine, action.summary)
             is ToolAction.Point -> Command.Point(rawLine, action.x.coerceIn(0, maxX), action.y.coerceIn(0, maxY), action.label)
+            is ToolAction.Media -> Command.Media(rawLine, action.action.trim().lowercase())
+            is ToolAction.CopyText -> Command.CopyText(rawLine, action.text)
+            is ToolAction.ElPaste -> validateId(action.id)?.let { return it } ?: Command.ElPaste(rawLine, action.id)
         }
         return ParseResult.Parsed(cmd)
     }

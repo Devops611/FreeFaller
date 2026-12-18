@@ -109,7 +109,9 @@ object PromptBuilder {
             appendLine("drag X1 Y1 X2 Y2          (swipe/drag from X1 Y1 to X2 Y2)")
             appendLine("scroll X Y DX DY          (swipe from X Y by DX DY; negative DY swipes up to scroll down)")
             appendLine("""type "text"               (type into the currently focused field; \n for newline)""")
-            appendLine("press back|home|recents   (system navigation action)")
+            appendLine("press back|home|recents|notifications|quick_settings  (system navigation or shade action)")
+            appendLine("media play|pause|next|prev (control active media playback)")
+            appendLine("""copy "text"               (copy text to clipboard)""")
             appendLine("""open "App Name"           (launch an installed Android app by name)""")
             appendLine("""open_uri "https://..."    (open a URL, tel:, mailto:, or app deep link directly)""")
             appendLine("open_settings SECTION     (jump directly to wifi|bluetooth|battery|accessibility|display|sound|location|security|apps|main)")
@@ -123,6 +125,7 @@ object PromptBuilder {
                 appendLine("long_press #N             (long-press element #N for context menu or selection)")
                 appendLine("el_scroll #N forward|backward  (scroll scrollable container #N forward/down or backward/up)")
                 appendLine("""type #N "text"            (focus field #N and set its text)""")
+                appendLine("paste #N                  (paste clipboard text into field #N)")
                 appendLine("focus #N                  (focus element #N)")
                 appendLine("- Prefer #N element commands over raw pixel coordinates whenever the target is in the element list.")
             }
