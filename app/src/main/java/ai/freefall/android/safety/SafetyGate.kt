@@ -29,7 +29,8 @@ class SafetyGate(
     fun assess(
         cmd: Command,
         targetLabel: String = "",
-        isPasswordField: Boolean = false
+        isPasswordField: Boolean = false,
+        targetPackage: String = ""
     ): Verdict {
         if (!cmd.isMutating) return Verdict(VerdictAction.ALLOW, "non-mutating")
 
@@ -61,6 +62,9 @@ class SafetyGate(
         val normLabel = targetLabel.lowercase()
         if (isPasswordField) {
             return maybeConfirm("target is a password field")
+        }
+        if (SensitiveApps.isSensitivePackage(targetPackage)) {
+            return maybeConfirm("mutating action inside sensitive app '$targetPackage'")
         }
         if (riskyWords.any { it in normLabel }) {
             return maybeConfirm("target element '$targetLabel' looks irreversible")

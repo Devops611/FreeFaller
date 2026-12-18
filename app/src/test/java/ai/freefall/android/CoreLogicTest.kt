@@ -16,6 +16,7 @@ import ai.freefall.android.providers.GeminiProvider
 import ai.freefall.android.providers.OpenAiResponsesProvider
 import ai.freefall.android.providers.OpenRouterProvider
 import ai.freefall.android.safety.SafetyGate
+import ai.freefall.android.safety.SensitiveApps
 import ai.freefall.android.safety.VerdictAction
 import ai.freefall.android.storage.InMemoryKeyStorage
 import ai.freefall.android.storage.ProviderKind
@@ -230,5 +231,28 @@ class CoreLogicTest {
         assertEquals(android.provider.Settings.ACTION_WIFI_SETTINGS, ActionExecutor.resolveSettingsAction("wifi"))
         assertEquals(android.provider.Settings.ACTION_BLUETOOTH_SETTINGS, ActionExecutor.resolveSettingsAction("bluetooth"))
         assertEquals(android.provider.Settings.ACTION_SETTINGS, ActionExecutor.resolveSettingsAction("unknown"))
+    }
+
+    @Test
+    fun sensitiveAppsAndPiiScrubberProtectBankingAndOtps() {
+        assertTrue(SensitiveApps.isSensitivePackage("com.bKash.customerapp"))
+        assertTrue(SensitiveApps.isSensitivePackage("com.google.android.apps.authenticator2"))
+        assertTrue(SensitiveApps.isSensitivePackage("com.x8bit.bitwarden"))
+        assertFalse(SensitiveApps.isSensitivePackage("com.android.settings"))
+        assertFalse(SensitiveApps.isSensitivePackage("com.whatsapp"))
+
+        val scrubbed = SensitiveApps.scrubPii("Your OTP is 482910 for card 4111-2222-3333-4444")
+        assertFalse(scrubbed.contains("482910"))
+        assertFalse(scrubbed.contains("4111"))
+        assertTrue(scrubbed.contains("[REDACTED-OTP]"))
+        assertTrue(scrubbed.contains("[REDACTED-CARD]"))
+
+        val gate = SafetyGate(confirmationsEnabled = true)
+        val verdict = gate.assess(
+            Command.ElPress("press #1", 1),
+            targetLabel = "Next",
+            targetPackage = "com.bKash.customerapp"
+        )
+        assertEquals(VerdictAction.CONFIRM, verdict.action)
     }
 }

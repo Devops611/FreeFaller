@@ -5,8 +5,10 @@ import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.projection.MediaProjectionManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
 import android.provider.Settings
 import android.speech.SpeechRecognizer
 import androidx.activity.ComponentActivity
@@ -64,6 +66,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import ai.freefall.android.FreefallApp
+import ai.freefall.android.brain.AgentForegroundService
 import ai.freefall.android.brain.BrainConfig
 import ai.freefall.android.brain.BrainLoop
 import ai.freefall.android.brain.ExecutionMode
@@ -427,6 +430,7 @@ fun FreefallHomeScreen(app: FreefallApp) {
 
         val runsDir = File(context.filesDir, "runs")
         val telemetry = TelemetryLogger(runsDir, app.clock)
+        AgentForegroundService.start(context, trimmedTask)
         return try {
             val executor = axService?.let { ActionExecutor(it, mode) }
             val overlay = axService?.overlay
@@ -471,6 +475,7 @@ fun FreefallHomeScreen(app: FreefallApp) {
                 onStep = { turn, text ->
                     val line = "T$turn • $text"
                     overlay?.updateStatus(line)
+                    AgentForegroundService.updateStatus(line)
                     scope.launch(Dispatchers.Main.immediate) {
                         statusText = line
                         liveLogs.add(line)
@@ -515,6 +520,7 @@ fun FreefallHomeScreen(app: FreefallApp) {
             }
             finalMsg
         } finally {
+            AgentForegroundService.stop(context)
             app.powerGuard.taskActive.set(false)
             app.powerGuard.refresh(context)
             telemetry.close()
@@ -1096,6 +1102,39 @@ fun FreefallHomeScreen(app: FreefallApp) {
                         "Eco saves battery & heat (0.5-1.0 FPS). Balanced auto-throttles when Warm or battery <= 15%.",
                         style = MaterialTheme.typography.bodySmall
                     )
+
+                    HorizontalDivider()
+
+                    val pm = remember { context.getSystemService(PowerManager::class.java) }
+                    val ignoringBatteryOpt = pm?.isIgnoringBatteryOptimizations(context.packageName) == true
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Background Survival (Doze)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                if (ignoringBatteryOpt) "Battery optimization exempted ✅" else "Allow unrestricted background execution",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                        if (!ignoringBatteryOpt) {
+                            OutlinedButton(
+                                onClick = {
+                                    runCatching {
+                                        val intent = Intent(
+                                            Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                                            Uri.parse("package:${context.packageName}")
+                                        )
+                                        context.startActivity(intent)
+                                    }
+                                }
+                            ) {
+                                Text("Exempt")
+                            }
+                        }
+                    }
                 }
             }
         }

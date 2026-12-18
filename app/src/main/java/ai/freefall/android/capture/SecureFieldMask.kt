@@ -8,6 +8,7 @@ import android.graphics.Rect
 import android.view.accessibility.AccessibilityNodeInfo
 import ai.freefall.android.control.FreefallAccessibilityService
 import ai.freefall.android.control.Mapping
+import ai.freefall.android.safety.SensitiveApps
 
 /**
  * Fail-closed password field redactor (`SecureFieldMask.swift`).
@@ -34,6 +35,10 @@ object SecureFieldMask {
 
         val passwordRects = mutableListOf<Rect>()
         for (root in roots) {
+            val pkg = root.packageName?.toString().orEmpty()
+            if (SensitiveApps.isSensitivePackage(pkg)) {
+                return Verdict.Hold("Sensitive app '$pkg' is active; screen capture paused for privacy")
+            }
             collectPasswordRects(root, mapping, passwordRects)
         }
         return Verdict.Mask(passwordRects)

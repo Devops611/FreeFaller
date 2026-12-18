@@ -473,7 +473,8 @@ class BrainLoop(
                     }
                 }
 
-                var verdict = safetyGate.assess(cmd, targetLabel, isPasswordField)
+                val targetPackage = snap?.packageName ?: table?.primaryPackage().orEmpty()
+                var verdict = safetyGate.assess(cmd, targetLabel, isPasswordField, targetPackage)
                 if (verdict.action == VerdictAction.ALLOW &&
                     cmd.isMutating &&
                     !verdict.fastPath &&

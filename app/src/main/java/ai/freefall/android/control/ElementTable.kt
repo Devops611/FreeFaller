@@ -2,6 +2,7 @@ package ai.freefall.android.control
 
 import android.graphics.Rect
 import android.view.accessibility.AccessibilityNodeInfo
+import ai.freefall.android.safety.SensitiveApps
 import java.security.MessageDigest
 import kotlin.math.roundToInt
 
@@ -43,6 +44,8 @@ class ElementTable(
     val ids: Set<Int> get() = entries.keys
 
     fun get(id: Int): ElementSnapshot? = entries[id]
+
+    fun primaryPackage(): String = entries.values.firstOrNull { it.packageName.isNotBlank() }?.packageName.orEmpty()
 
     /**
      * Deterministic structural hash of the current accessibility tree for UI state diffing.
@@ -158,10 +161,15 @@ class ElementTable(
                     val pkg = node.packageName?.toString().orEmpty()
                     val rawId = node.viewIdResourceName.orEmpty()
                     val shortId = rawId.substringAfterLast(":id/", rawId).substringAfterLast('/', rawId)
+                    val safeLabel = when {
+                        node.isPassword -> "[password]"
+                        SensitiveApps.isSensitivePackage(pkg) && node.isEditable -> "[sensitive-field]"
+                        else -> SensitiveApps.scrubPii(label)
+                    }
                     map[nextId] = ElementSnapshot(
                         id = nextId,
                         role = role,
-                        label = if (node.isPassword) "[password]" else label,
+                        label = safeLabel,
                         bounds = ElementBounds(bounds.left, bounds.top, bounds.right, bounds.bottom),
                         enabled = node.isEnabled,
                         isPassword = node.isPassword,
