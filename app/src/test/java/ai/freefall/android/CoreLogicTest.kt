@@ -7,6 +7,9 @@ import ai.freefall.android.brain.ParseResult
 import ai.freefall.android.capture.FrameGate
 import ai.freefall.android.control.ActionExecutor
 import ai.freefall.android.control.DisplayGeometry
+import ai.freefall.android.control.ElementBounds
+import ai.freefall.android.control.ElementSnapshot
+import ai.freefall.android.control.ElementTable
 import ai.freefall.android.control.Mapping
 import ai.freefall.android.providers.AnthropicProvider
 import ai.freefall.android.providers.GeminiProvider
@@ -127,5 +130,73 @@ class CoreLogicTest {
         assertEquals(listOf("open \"Settings\""), InstantCommands.match("সেটিংস খোলো", 1080, 2400))
         assertEquals(listOf("open \"Settings\""), InstantCommands.match("सेटिंग्स खोलो", 1080, 2400))
         assertEquals(listOf("scroll 540 1200 0 -360"), InstantCommands.match("নিচে যাও", 1080, 2400))
+    }
+
+    @Test
+    fun lineParserParsesLongPressAndElementScroll() {
+        val parser = LineParser(width = 720, height = 1280, validElementIds = setOf(2, 5))
+        val res = parser.feed(
+            "long_click 120 340\n" +
+                "long_press #2\n" +
+                "el_scroll #5 forward\n" +
+                "el_scroll #5 backward\n"
+        )
+        assertEquals(4, res.size)
+        val lc = (res[0] as ParseResult.Parsed).command as Command.LongClick
+        assertEquals(120, lc.x)
+        assertEquals(340, lc.y)
+
+        val elp = (res[1] as ParseResult.Parsed).command as Command.ElLongPress
+        assertEquals(2, elp.id)
+
+        val fwd = (res[2] as ParseResult.Parsed).command as Command.ElScroll
+        assertEquals(5, fwd.id)
+        assertTrue(fwd.forward)
+
+        val back = (res[3] as ParseResult.Parsed).command as Command.ElScroll
+        assertEquals(5, back.id)
+        assertFalse(back.forward)
+    }
+
+    @Test
+    fun elementTableHashesAndDetectsVisionFallback() {
+        val s1 = ElementSnapshot(
+            id = 1, role = "Button", label = "Send",
+            bounds = ElementBounds(800, 900, 960, 980),
+            enabled = true, isPassword = false, packageName = "com.example",
+            viewId = "send_btn", clickable = true
+        )
+        val s2 = ElementSnapshot(
+            id = 2, role = "EditText", label = "Message",
+            bounds = ElementBounds(40, 900, 780, 980),
+            enabled = true, isPassword = false, packageName = "com.example",
+            viewId = "msg_input", editable = true
+        )
+        val s3 = ElementSnapshot(
+            id = 3, role = "Switch", label = "Notifications",
+            bounds = ElementBounds(800, 200, 960, 260),
+            enabled = true, isPassword = false, packageName = "com.example",
+            viewId = "notif_switch", checkable = true, checked = false
+        )
+
+        val tableA = ElementTable(mapOf(1 to s1, 2 to s2, 3 to s3))
+        val tableSame = ElementTable(mapOf(1 to s1, 2 to s2, 3 to s3))
+        val tableChecked = ElementTable(mapOf(1 to s1, 2 to s2, 3 to s3.copy(checked = true)))
+
+        assertEquals(tableA.stateHash(), tableSame.stateHash())
+        assertFalse(tableA.stateHash() == tableChecked.stateHash())
+        assertFalse(tableA.needsVisionFallback())
+
+        val mapping = Mapping(shotW = 720, shotH = 1280, DisplayGeometry(1080, 1920))
+        val lines = tableChecked.toPromptLines(mapping)
+        assertTrue(lines[0].contains("id=send_btn"))
+        assertTrue(lines[0].contains("(clickable)"))
+        assertTrue(lines[2].contains("(checkable,checked)"))
+
+        val webViewTable = ElementTable(
+            mapOf(1 to s1, 2 to s2, 3 to s3, 4 to s1.copy(id = 4, role = "WebView"))
+        )
+        assertTrue(webViewTable.needsVisionFallback())
+        assertTrue(ElementTable(emptyMap()).needsVisionFallback())
     }
 }

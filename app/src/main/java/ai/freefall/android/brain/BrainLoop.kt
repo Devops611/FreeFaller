@@ -102,6 +102,8 @@ class BrainLoop(
     private val confirmedActions: MutableList<String> = Collections.synchronizedList(mutableListOf())
 
     private var prevActions: List<String> = emptyList()
+    private var prevTreeHash: String? = null
+    private var forceVisionNextTurn: Boolean = false
     private var repeatStreak: Int = 0
 
     private fun resetState() {
@@ -110,6 +112,8 @@ class BrainLoop(
         allTimings.clear()
         confirmedActions.clear()
         prevActions = emptyList()
+        prevTreeHash = null
+        forceVisionNextTurn = false
         repeatStreak = 0
     }
 
@@ -331,6 +335,13 @@ class BrainLoop(
         val frame = frameRing.newest() ?: fallbackFrame
         val changes0 = frameRing.changes
         val table = elementTableProvider()
+        val treeHashBefore = table?.stateHash()
+        val attachVision = when (config.perceptionMode) {
+            PerceptionMode.VISION_ALWAYS -> true
+            PerceptionMode.ACCESSIBILITY_ONLY -> false
+            PerceptionMode.AUTO -> forceVisionNextTurn || table == null || table.needsVisionFallback()
+        }
+        forceVisionNextTurn = false
         val mapping = Mapping(frame.width, frame.height, frame.display)
 
         val feedbackSnapshot = synchronized(feedback) { feedback.toList() }
@@ -430,6 +441,8 @@ class BrainLoop(
 
                 val snap = when (cmd) {
                     is Command.ElPress -> table?.get(cmd.id)
+                    is Command.ElLongPress -> table?.get(cmd.id)
+                    is Command.ElScroll -> table?.get(cmd.id)
                     is Command.ElType -> table?.get(cmd.id)
                     is Command.ElFocus -> table?.get(cmd.id)
                     else -> null
@@ -551,7 +564,8 @@ class BrainLoop(
                 var headersT: Double? = null
                 var lineStartT: Double? = null
                 var index = 0
-                provider.stream(systemPrompt, userContext, listOf(frame)).collect { chunk ->
+                val framesForTurn = if (attachVision) listOf(frame) else emptyList()
+                provider.stream(systemPrompt, userContext, framesForTurn).collect { chunk ->
                     if (killSwitch.stopped || replanned.get()) {
                         throw CancellationException("turn interrupted")
                     }
@@ -630,7 +644,8 @@ class BrainLoop(
         replanJob?.cancelAndJoin()
         killJob.cancelAndJoin()
 
-        val stuckError = afterRepeat(changes0, turnActions, turnSafeActions, repeatBlocked)
+        val treeHashAfter = elementTableProvider()?.stateHash()
+        val stuckError = afterRepeat(changes0, treeHashBefore, treeHashAfter, turnActions, turnSafeActions, repeatBlocked)
         val askedOnly = lastSayText != null && !turnMutated && doneSummary == null && !sawWait
 
         TurnOutcome(
@@ -678,25 +693,33 @@ class BrainLoop(
 
     private fun afterRepeat(
         changes0: Long,
+        treeHashBefore: String?,
+        treeHashAfter: String?,
         acts: List<String>,
         safeActs: List<String>,
         repeatBlocked: List<String>
     ): String? {
-        if (acts.isEmpty()) return null
-        val moved = frameRing.changes > changes0
+        if (acts.isEmpty()) {
+            prevTreeHash = treeHashAfter
+            return null
+        }
+        val treeChanged = treeHashBefore != null && treeHashAfter != null && treeHashBefore != treeHashAfter
+        val moved = treeChanged || (frameRing.changes > changes0)
         if (acts == prevActions && !moved) {
             repeatStreak++
         } else {
             repeatStreak = 0
         }
         prevActions = acts.toList()
+        prevTreeHash = treeHashAfter
         if (repeatBlocked.size == acts.size) {
             return ("skipped a third attempt at the same actions: " + repeatBlocked.joinToString("; ")).take(300)
         }
         if (repeatStreak == 1) {
+            forceVisionNextTurn = true
             feedback.add(
-                "You wrote exactly the same actions as last turn: ${safeActs.joinToString("; ")}. " +
-                    "They did not finish the task. Do something different, or say what is blocking you. " +
+                "Screen state did not change after repeating: ${safeActs.joinToString("; ")}. " +
+                    "Switch strategy (e.g. scroll, press back, or use Vision coordinates) or say what is blocking you. " +
                     "The same actions again will be skipped."
             )
         }
@@ -714,6 +737,7 @@ class BrainLoop(
 
         return when (cmd) {
             is Command.Click -> cmd.copy(x = sx(cmd.x), y = sy(cmd.y))
+            is Command.LongClick -> cmd.copy(x = sx(cmd.x), y = sy(cmd.y))
             is Command.Drag -> cmd.copy(x1 = sx(cmd.x1), y1 = sy(cmd.y1), x2 = sx(cmd.x2), y2 = sy(cmd.y2))
             is Command.Scroll -> cmd.copy(x = sx(cmd.x), y = sy(cmd.y))
             is Command.Point -> cmd.copy(x = sx(cmd.x), y = sy(cmd.y))

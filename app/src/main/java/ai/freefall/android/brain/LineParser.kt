@@ -67,6 +67,29 @@ sealed interface Command {
         override val isGuideSafe: Boolean = false
     }
 
+    data class LongClick(
+        override val raw: String,
+        val x: Int,
+        val y: Int
+    ) : Command {
+        override val isMutating: Boolean = true
+        override val isGuideSafe: Boolean = false
+    }
+
+    data class ElLongPress(override val raw: String, val id: Int) : Command {
+        override val isMutating: Boolean = true
+        override val isGuideSafe: Boolean = false
+    }
+
+    data class ElScroll(
+        override val raw: String,
+        val id: Int,
+        val forward: Boolean = true
+    ) : Command {
+        override val isMutating: Boolean = true
+        override val isGuideSafe: Boolean = false
+    }
+
     data class Open(override val raw: String, val target: String) : Command {
         override val isMutating: Boolean = true
         override val isGuideSafe: Boolean = false
@@ -166,6 +189,25 @@ class LineParser(
                     ParseResult.Parsed(Command.Click(rawLine, x.coerceIn(0, maxX), y.coerceIn(0, maxY), count = count))
                 }
             }
+            "long_click", "longclick", "long_press", "longpress", "el_long_press" -> {
+                val first = parts.getOrNull(1)
+                if (first != null && first.startsWith("#")) {
+                    val id = first.drop(1).toIntOrNull() ?: return ParseResult.Rejected(rawLine, "bad element id")
+                    if (validElementIds.isNotEmpty() && id !in validElementIds) {
+                        return ParseResult.Rejected(rawLine, "element #$id not in table")
+                    }
+                    return ParseResult.Parsed(Command.ElLongPress(rawLine, id))
+                }
+                val x = first?.toIntOrNull()
+                val y = parts.getOrNull(2)?.toIntOrNull()
+                if (x == null || y == null) {
+                    ParseResult.Rejected(rawLine, "expected X Y or #N")
+                } else {
+                    val maxX = if (norm1000) 1000 else (width - 1).coerceAtLeast(0)
+                    val maxY = if (norm1000) 1000 else (height - 1).coerceAtLeast(0)
+                    ParseResult.Parsed(Command.LongClick(rawLine, x.coerceIn(0, maxX), y.coerceIn(0, maxY)))
+                }
+            }
             "drag", "swipe" -> {
                 val coords = (1..4).mapNotNull { parts.getOrNull(it)?.toIntOrNull() }
                 if (coords.size != 4) {
@@ -174,10 +216,20 @@ class LineParser(
                     ParseResult.Parsed(Command.Drag(rawLine, coords[0], coords[1], coords[2], coords[3]))
                 }
             }
-            "scroll" -> {
+            "scroll", "el_scroll" -> {
+                val first = parts.getOrNull(1)
+                if (first != null && first.startsWith("#")) {
+                    val id = first.drop(1).toIntOrNull() ?: return ParseResult.Rejected(rawLine, "bad element id")
+                    if (validElementIds.isNotEmpty() && id !in validElementIds) {
+                        return ParseResult.Rejected(rawLine, "element #$id not in table")
+                    }
+                    val dir = parts.getOrNull(2)?.lowercase() ?: "forward"
+                    val forward = dir !in setOf("backward", "back", "up", "prev", "left")
+                    return ParseResult.Parsed(Command.ElScroll(rawLine, id, forward = forward))
+                }
                 val coords = (1..4).mapNotNull { parts.getOrNull(it)?.toIntOrNull() }
                 if (coords.size != 4) {
-                    ParseResult.Rejected(rawLine, "expected X Y DX DY")
+                    ParseResult.Rejected(rawLine, "expected X Y DX DY or #N forward|backward")
                 } else {
                     ParseResult.Parsed(Command.Scroll(rawLine, coords[0], coords[1], coords[2], coords[3]))
                 }

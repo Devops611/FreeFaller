@@ -7,8 +7,15 @@ enum class ExecutionMode {
     GUIDE
 }
 
+enum class PerceptionMode {
+    AUTO,
+    VISION_ALWAYS,
+    ACCESSIBILITY_ONLY
+}
+
 data class BrainConfig(
     val mode: ExecutionMode = ExecutionMode.BACKGROUND,
+    val perceptionMode: PerceptionMode = PerceptionMode.AUTO,
     val maxTurns: Int = 25,
     val maxSeconds: Double = 180.0,
     val maxEdge: Int = 1280,

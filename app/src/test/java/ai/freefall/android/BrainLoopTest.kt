@@ -4,12 +4,16 @@ import ai.freefall.android.brain.BrainConfig
 import ai.freefall.android.brain.BrainLoop
 import ai.freefall.android.brain.Command
 import ai.freefall.android.brain.ExecutionMode
+import ai.freefall.android.brain.PerceptionMode
 import ai.freefall.android.brain.RunStatus
 import ai.freefall.android.brain.SessionClock
 import ai.freefall.android.brain.TelemetryLogger
 import ai.freefall.android.capture.FrameRing
 import ai.freefall.android.capture.ScreenFrame
 import ai.freefall.android.control.DisplayGeometry
+import ai.freefall.android.control.ElementBounds
+import ai.freefall.android.control.ElementSnapshot
+import ai.freefall.android.control.ElementTable
 import ai.freefall.android.control.ExecResult
 import ai.freefall.android.providers.Decider
 import ai.freefall.android.providers.LlmProvider
@@ -431,5 +435,49 @@ class BrainLoopTest {
         assertEquals(719, pt.x)
         assertEquals(640, pt.y)
         assertEquals("Target", pt.label)
+    }
+
+    @Test
+    fun autoPerceptionSkipsImageOnRichAccessibilityTreeAndForcesVisionOnStall() = runTest {
+        val ring = FrameRing()
+        ring.push(testFrame(seq = 1L, changed = true))
+
+        val richTable = ElementTable(
+            mapOf(
+                1 to ElementSnapshot(1, "Button", "OK", ElementBounds(10, 10, 100, 60), true, false, "com.app", clickable = true),
+                2 to ElementSnapshot(2, "EditText", "Name", ElementBounds(10, 80, 300, 140), true, false, "com.app", editable = true),
+                3 to ElementSnapshot(3, "Button", "Cancel", ElementBounds(10, 160, 100, 220), true, false, "com.app", clickable = true)
+            )
+        )
+
+        val frameCounts = mutableListOf<Int>()
+        val provider = object : LlmProvider {
+            override val name = "fake:auto"
+            var turn = 0
+            override fun stream(systemPrompt: String, userContext: String, frames: List<ScreenFrame>): Flow<String> {
+                frameCounts.add(frames.size)
+                turn++
+                return flow {
+                    when (turn) {
+                        1 -> emit("press #1\n")
+                        2 -> emit("press #1\n")
+                        else -> emit("done \"recovered\"\n")
+                    }
+                }
+            }
+        }
+
+        val loop = BrainLoop(
+            provider = provider,
+            frameRing = ring,
+            decider = LocalDecider(),
+            config = BrainConfig(mode = ExecutionMode.BACKGROUND, perceptionMode = PerceptionMode.AUTO, maxTurns = 4),
+            elementTableProvider = { richTable },
+            executeCommand = { _, _, _ -> ExecResult(ok = true, via = "test") }
+        )
+
+        val result = loop.run("Tap OK")
+        assertEquals(RunStatus.DONE, result.status)
+        assertEquals(listOf(0, 0, 1), frameCounts)
     }
 }

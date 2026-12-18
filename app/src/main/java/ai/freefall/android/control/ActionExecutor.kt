@@ -39,27 +39,55 @@ class ActionExecutor(
 
         return when (cmd) {
             is Command.ElPress -> execElement(cmd.id, table) { snap ->
-                if (snap.node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                if (snap.node?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true) {
                     ExecResult(true, "ax-press")
                 } else {
                     dispatchTap(snap.bounds.centerX().toFloat(), snap.bounds.centerY().toFloat())
                 }
             }
+            is Command.ElLongPress -> execElement(cmd.id, table) { snap ->
+                if (snap.node?.performAction(AccessibilityNodeInfo.ACTION_LONG_CLICK) == true) {
+                    ExecResult(true, "ax-long-press")
+                } else {
+                    dispatchLongPress(snap.bounds.centerX().toFloat(), snap.bounds.centerY().toFloat())
+                }
+            }
+            is Command.ElScroll -> execElement(cmd.id, table) { snap ->
+                val action = if (cmd.forward) {
+                    AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
+                } else {
+                    AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
+                }
+                if (snap.node?.performAction(action) == true) {
+                    ExecResult(true, if (cmd.forward) "ax-scroll-fwd" else "ax-scroll-back")
+                } else {
+                    val cx = snap.bounds.centerX().toFloat()
+                    val cy = snap.bounds.centerY().toFloat()
+                    val delta = (snap.bounds.height() * 0.35f).coerceAtLeast(120f)
+                    val y2 = if (cmd.forward) (cy - delta).coerceAtLeast(0f) else cy + delta
+                    dispatchSwipe(cx, cy, cx, y2, durationMs = 260L)
+                }
+            }
             is Command.ElFocus -> execElement(cmd.id, table) { snap ->
-                val ok = snap.node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+                val ok = snap.node?.performAction(AccessibilityNodeInfo.ACTION_FOCUS) == true
                 ExecResult(ok, "ax-focus", if (ok) null else "ax_focus_failed")
             }
             is Command.ElType -> execElement(cmd.id, table) { snap ->
                 val args = Bundle().apply {
                     putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, cmd.text)
                 }
-                val ok = snap.node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+                val ok = snap.node?.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args) == true
                 ExecResult(ok, "ax-value", if (ok) null else "ax_set_text_failed")
             }
             is Command.Click -> {
                 val m = mapping ?: return ExecResult(false, "none", "no_frame_mapping")
                 val (gx, gy) = m.toGlobal(cmd.x.toDouble(), cmd.y.toDouble())
                 dispatchTap(gx, gy)
+            }
+            is Command.LongClick -> {
+                val m = mapping ?: return ExecResult(false, "none", "no_frame_mapping")
+                val (gx, gy) = m.toGlobal(cmd.x.toDouble(), cmd.y.toDouble())
+                dispatchLongPress(gx, gy)
             }
             is Command.Drag -> {
                 val m = mapping ?: return ExecResult(false, "none", "no_frame_mapping")
@@ -164,6 +192,12 @@ class ActionExecutor(
         val path = Path().apply { moveTo(x, y) }
         val stroke = GestureDescription.StrokeDescription(path, 0L, 40L)
         return dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), "gesture-tap")
+    }
+
+    private suspend fun dispatchLongPress(x: Float, y: Float): ExecResult {
+        val path = Path().apply { moveTo(x, y) }
+        val stroke = GestureDescription.StrokeDescription(path, 0L, 620L)
+        return dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), "gesture-long-press")
     }
 
     private suspend fun dispatchSwipe(x1: Float, y1: Float, x2: Float, y2: Float, durationMs: Long): ExecResult {

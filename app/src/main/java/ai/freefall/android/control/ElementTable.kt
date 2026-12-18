@@ -2,17 +2,35 @@ package ai.freefall.android.control
 
 import android.graphics.Rect
 import android.view.accessibility.AccessibilityNodeInfo
+import java.security.MessageDigest
 import kotlin.math.roundToInt
+
+data class ElementBounds(
+    val left: Int,
+    val top: Int,
+    val right: Int,
+    val bottom: Int
+) {
+    fun centerX(): Int = (left + right) / 2
+    fun centerY(): Int = (top + bottom) / 2
+    fun height(): Int = bottom - top
+}
 
 data class ElementSnapshot(
     val id: Int,
     val role: String,
     val label: String,
-    val bounds: Rect,
+    val bounds: ElementBounds,
     val enabled: Boolean,
     val isPassword: Boolean,
     val packageName: String,
-    val node: AccessibilityNodeInfo
+    val viewId: String = "",
+    val clickable: Boolean = false,
+    val editable: Boolean = false,
+    val scrollable: Boolean = false,
+    val checkable: Boolean = false,
+    val checked: Boolean = false,
+    val node: AccessibilityNodeInfo? = null
 )
 
 /**
@@ -25,6 +43,39 @@ class ElementTable(
     val ids: Set<Int> get() = entries.keys
 
     fun get(id: Int): ElementSnapshot? = entries[id]
+
+    /**
+     * Deterministic structural hash of the current accessibility tree for UI state diffing.
+     */
+    fun stateHash(): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        for (e in entries.values) {
+            val line = "${e.packageName}|${e.role}|${e.viewId}|${e.label}|" +
+                "${e.bounds.left},${e.bounds.top},${e.bounds.right},${e.bounds.bottom}|" +
+                "${e.enabled}|${e.checked}\n"
+            digest.update(line.toByteArray(Charsets.UTF_8))
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }.take(16)
+    }
+
+    /**
+     * Returns true when the accessibility tree is empty/sparse or contains a WebView/Canvas
+     * where Vision (MediaProjection screenshot) is needed for accurate grounding.
+     */
+    fun needsVisionFallback(minActionable: Int = 3): Boolean {
+        if (entries.isEmpty()) return true
+        var actionableCount = 0
+        for (e in entries.values) {
+            val r = e.role.lowercase()
+            if ("webview" in r || "surfaceview" in r || "textureview" in r || "canvas" in r) {
+                return true
+            }
+            if (e.clickable || e.editable || e.scrollable || e.checkable) {
+                actionableCount++
+            }
+        }
+        return actionableCount < minActionable
+    }
 
     fun toPromptLines(mapping: Mapping, norm1000: Boolean = false): List<String> = entries.values.map { e ->
         val maxX = (mapping.display.widthPx - 1).coerceAtLeast(0).toDouble()
@@ -52,7 +103,16 @@ class ElementTable(
                 "[$x,$y,$w,$h]"
             }
         } else "[0,0,0,0]"
-        "#${e.id} ${e.role} \"${e.label.take(60)}\" $rectStr${if (!e.enabled) " (disabled)" else ""}"
+        val idPart = if (e.viewId.isNotBlank()) " id=${e.viewId}" else ""
+        val flags = buildList {
+            if (e.clickable) add("clickable")
+            if (e.editable) add("editable")
+            if (e.scrollable) add("scrollable")
+            if (e.checkable) add(if (e.checked) "checked" else "unchecked")
+            if (!e.enabled) add("disabled")
+        }
+        val flagsPart = if (flags.isNotEmpty()) " (${flags.joinToString(",")})" else ""
+        "#${e.id} ${e.role} \"${e.label.take(60)}\"$idPart $rectStr$flagsPart"
     }
 
     companion object {
@@ -86,7 +146,7 @@ class ElementTable(
                 val bounds = Rect()
                 node.getBoundsInScreen(bounds)
                 val visible = node.isVisibleToUser && !bounds.isEmpty
-                val actionable = node.isClickable || node.isEditable || node.isFocusable || node.isCheckable
+                val actionable = node.isClickable || node.isEditable || node.isFocusable || node.isCheckable || node.isScrollable
                 val directLabel = (node.text ?: node.contentDescription ?: node.hintText ?: "").toString().trim()
                 val label = if (directLabel.isNotEmpty() || !actionable) {
                     directLabel
@@ -96,14 +156,22 @@ class ElementTable(
                 if (visible && (actionable || label.isNotEmpty())) {
                     val role = node.className?.toString()?.substringAfterLast('.') ?: "View"
                     val pkg = node.packageName?.toString().orEmpty()
+                    val rawId = node.viewIdResourceName.orEmpty()
+                    val shortId = rawId.substringAfterLast(":id/", rawId).substringAfterLast('/', rawId)
                     map[nextId] = ElementSnapshot(
                         id = nextId,
                         role = role,
                         label = if (node.isPassword) "[password]" else label,
-                        bounds = bounds,
+                        bounds = ElementBounds(bounds.left, bounds.top, bounds.right, bounds.bottom),
                         enabled = node.isEnabled,
                         isPassword = node.isPassword,
                         packageName = pkg,
+                        viewId = shortId,
+                        clickable = node.isClickable,
+                        editable = node.isEditable,
+                        scrollable = node.isScrollable,
+                        checkable = node.isCheckable,
+                        checked = node.isChecked,
                         node = node
                     )
                     nextId++
@@ -121,11 +189,16 @@ class ElementTable(
         }
 
         fun isStale(expected: ElementSnapshot): Boolean {
-            if (!expected.node.refresh()) return true
+            val node = expected.node ?: return true
+            if (!node.refresh()) return true
             val nowBounds = Rect()
-            expected.node.getBoundsInScreen(nowBounds)
-            val nowRole = expected.node.className?.toString()?.substringAfterLast('.') ?: "View"
-            return nowRole != expected.role || nowBounds != expected.bounds
+            node.getBoundsInScreen(nowBounds)
+            val nowRole = node.className?.toString()?.substringAfterLast('.') ?: "View"
+            return nowRole != expected.role ||
+                nowBounds.left != expected.bounds.left ||
+                nowBounds.top != expected.bounds.top ||
+                nowBounds.right != expected.bounds.right ||
+                nowBounds.bottom != expected.bounds.bottom
         }
     }
 }

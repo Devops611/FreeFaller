@@ -51,7 +51,7 @@ class SafetyGate(
             return maybeConfirm("target element '$targetLabel' looks irreversible")
         }
 
-        if (cmd is Command.ElPress || cmd is Command.ElType) {
+        if (cmd is Command.ElPress || cmd is Command.ElLongPress || cmd is Command.ElType) {
             if (normLabel.isNotBlank()) {
                 return Verdict(VerdictAction.ALLOW, "fast path on '$targetLabel'", fastPath = true)
             }

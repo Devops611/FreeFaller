@@ -274,6 +274,19 @@ fun FreefallHomeScreen(app: FreefallApp) {
                 val b = table?.get(cmd.id)?.bounds
                 if (b != null) overlay.animateCursorTo(b.centerX().toFloat(), b.centerY().toFloat(), clickRipple = true)
             }
+            is ai.freefall.android.brain.Command.ElLongPress -> {
+                val b = table?.get(cmd.id)?.bounds
+                if (b != null) overlay.animateCursorTo(b.centerX().toFloat(), b.centerY().toFloat(), clickRipple = true, durationMs = 260L)
+            }
+            is ai.freefall.android.brain.Command.ElScroll -> {
+                val b = table?.get(cmd.id)?.bounds
+                if (b != null) {
+                    val cx = b.centerX().toFloat()
+                    val cy = b.centerY().toFloat()
+                    val dy = if (cmd.forward) -b.height() * 0.25f else b.height() * 0.25f
+                    overlay.animateDrag(cx, cy, cx, cy + dy)
+                }
+            }
             is ai.freefall.android.brain.Command.ElFocus -> {
                 val b = table?.get(cmd.id)?.bounds
                 if (b != null) overlay.animateCursorTo(b.centerX().toFloat(), b.centerY().toFloat(), clickRipple = true)
@@ -285,6 +298,10 @@ fun FreefallHomeScreen(app: FreefallApp) {
             is ai.freefall.android.brain.Command.Click -> {
                 val pt = mapping?.toGlobal(cmd.x.toDouble(), cmd.y.toDouble())
                 if (pt != null) overlay.animateCursorTo(pt.first, pt.second, clickRipple = true)
+            }
+            is ai.freefall.android.brain.Command.LongClick -> {
+                val pt = mapping?.toGlobal(cmd.x.toDouble(), cmd.y.toDouble())
+                if (pt != null) overlay.animateCursorTo(pt.first, pt.second, clickRipple = true, durationMs = 260L)
             }
             is ai.freefall.android.brain.Command.Drag -> {
                 val p1 = mapping?.toGlobal(cmd.x1.toDouble(), cmd.y1.toDouble())
