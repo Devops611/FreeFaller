@@ -9,6 +9,7 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -24,11 +25,14 @@ data class AgentServiceState(
  * across app switches and exposes live `StateFlow` state.
  */
 class AgentForegroundService : Service() {
+    private var wakeLock: PowerManager.WakeLock? = null
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP -> {
+                releaseWakeLock()
                 _state.value = AgentServiceState(running = false)
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
@@ -38,9 +42,28 @@ class AgentForegroundService : Service() {
                 val task = intent?.getStringExtra(EXTRA_TASK).orEmpty()
                 val status = intent?.getStringExtra(EXTRA_STATUS).orEmpty().ifBlank { "Running coworker task..." }
                 _state.value = AgentServiceState(running = true, activeTask = task, statusLine = status)
+                acquireWakeLock()
                 promoteForeground(status)
                 return START_NOT_STICKY
             }
+        }
+    }
+
+    private fun acquireWakeLock() {
+        runCatching {
+            val wl = wakeLock ?: (getSystemService(Context.POWER_SERVICE) as? PowerManager)
+                ?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "moboperator:agent_task")
+                ?.apply { setReferenceCounted(false) }
+                ?.also { wakeLock = it }
+            if (wl != null && !wl.isHeld) {
+                wl.acquire(10 * 60 * 1000L)
+            }
+        }
+    }
+
+    private fun releaseWakeLock() {
+        runCatching {
+            wakeLock?.let { if (it.isHeld) it.release() }
         }
     }
 
@@ -66,6 +89,7 @@ class AgentForegroundService : Service() {
     }
 
     override fun onDestroy() {
+        releaseWakeLock()
         _state.value = AgentServiceState(running = false)
         super.onDestroy()
     }
@@ -87,10 +111,12 @@ class AgentForegroundService : Service() {
                 putExtra(EXTRA_TASK, task)
                 putExtra(EXTRA_STATUS, status)
             }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                context.startForegroundService(intent)
-            } else {
-                context.startService(intent)
+            runCatching {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    context.startForegroundService(intent)
+                } else {
+                    context.startService(intent)
+                }
             }
         }
 

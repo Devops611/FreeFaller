@@ -160,13 +160,13 @@ private enum class StatusTone { NEUTRAL, SUCCESS, ERROR, RUNNING }
 fun FreefallHomeScreen(app: FreefallApp) {
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
-    val scope = rememberCoroutineScope()
+    val scope = app.appScope
     val keyStore = remember(context) { KeyStore(context) }
     val skillStore = remember(context) { SkillStore(context) }
-    val voice = remember(context) { VoiceController(context).apply { initTts() } }
+    val voice = app.voiceController
 
-    DisposableEffect(voice) {
-        onDispose { voice.release() }
+    LaunchedEffect(Unit) {
+        app.powerGuard.refresh(context)
     }
 
     var selectedProvider by remember { mutableStateOf(keyStore.getSelectedProvider()) }
@@ -199,8 +199,8 @@ fun FreefallHomeScreen(app: FreefallApp) {
     }
     var statusText by remember { mutableStateOf("Enable Accessibility & Screen Capture, then enter a task.") }
     var statusTone by remember { mutableStateOf(StatusTone.NEUTRAL) }
-    var runningJob by remember { mutableStateOf<Job?>(null) }
-    var liveCallJob by remember { mutableStateOf<Job?>(null) }
+    var runningJob by remember { mutableStateOf(app.activeTaskJob) }
+    var liveCallJob by remember { mutableStateOf(app.activeLiveCallJob) }
     var listeningVoice by remember { mutableStateOf(false) }
     var captureRequested by remember { mutableStateOf(false) }
     val liveLogs = remember { mutableStateListOf<String>() }
@@ -214,8 +214,10 @@ fun FreefallHomeScreen(app: FreefallApp) {
         if (stopped) {
             liveCallJob?.cancel()
             liveCallJob = null
+            app.activeLiveCallJob = null
             runningJob?.cancel()
             runningJob = null
+            app.activeTaskJob = null
             listeningVoice = false
             voice.stopListening()
             voice.stopSpeaking()
@@ -582,8 +584,10 @@ fun FreefallHomeScreen(app: FreefallApp) {
                 voice.stopSpeaking()
                 runningJob?.cancel()
                 runningJob = null
+                app.activeTaskJob = null
                 liveCallJob?.cancel()
                 liveCallJob = null
+                app.activeLiveCallJob = null
                 app.killSwitch.reset()
 
                 overlay.setMicListening(true)
@@ -607,8 +611,9 @@ fun FreefallHomeScreen(app: FreefallApp) {
                         executeTaskSuspend(spoken, speakReply = true)
                     } finally {
                         runningJob = null
+                        app.activeTaskJob = null
                     }
-                }
+                }.also { app.activeTaskJob = it }
             }
         }
     }
@@ -783,6 +788,7 @@ fun FreefallHomeScreen(app: FreefallApp) {
                         if (liveCallJob != null) {
                             liveCallJob?.cancel()
                             liveCallJob = null
+                            app.activeLiveCallJob = null
                             listeningVoice = false
                             voice.stopListening()
                             voice.stopSpeaking()
@@ -833,9 +839,10 @@ fun FreefallHomeScreen(app: FreefallApp) {
                                 listeningVoice = false
                                 voice.stopListening()
                                 liveCallJob = null
+                                app.activeLiveCallJob = null
                                 FreefallAccessibilityService.instance?.overlay?.updateStatus("Ready")
                             }
-                        }
+                        }.also { app.activeLiveCallJob = it }
                     },
                     colors = ButtonDefaults.buttonColors(
                         containerColor = if (liveCallJob != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
@@ -921,8 +928,9 @@ fun FreefallHomeScreen(app: FreefallApp) {
                                     executeTaskSuspend(trimmedTask, speakReply = true)
                                 } finally {
                                     runningJob = null
+                                    app.activeTaskJob = null
                                 }
-                            }
+                            }.also { app.activeTaskJob = it }
                         },
                         modifier = Modifier.weight(1f)
                     ) {
@@ -1057,8 +1065,9 @@ fun FreefallHomeScreen(app: FreefallApp) {
                                                 executeTaskSuspend(prompt, speakReply = true)
                                             } finally {
                                                 runningJob = null
+                                                app.activeTaskJob = null
                                             }
-                                        }
+                                        }.also { app.activeTaskJob = it }
                                     }
                                 },
                                 label = {
