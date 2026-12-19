@@ -1,5 +1,7 @@
 package ai.freefall.android.overlay
 
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
 import android.accessibilityservice.AccessibilityService
 import android.content.Context
@@ -274,25 +276,7 @@ class OverlayController(
             val destY = (targetY - tipOffset).coerceAtLeast(0f)
 
             if (cursorView == null) {
-                val cv = FloatingCursorView(service)
-                val dm = service.resources.displayMetrics
-                lastCursorX = (dm.widthPixels / 2f - tipOffset).coerceAtLeast(0f)
-                lastCursorY = (dm.heightPixels / 2f - tipOffset).coerceAtLeast(0f)
-                val lp = WindowManager.LayoutParams(
-                    sizePx,
-                    sizePx,
-                    WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
-                    PixelFormat.TRANSLUCENT
-                ).apply {
-                    gravity = Gravity.TOP or Gravity.START
-                    x = lastCursorX.toInt()
-                    y = lastCursorY.toInt()
-                }
-                if (runCatching { wm.addView(cv, lp) }.isSuccess) {
-                    cursorView = cv
-                    cursorParams = lp
-                } else {
+                ensureCursorViewLocked() ?: run {
                     arrived.complete(Unit)
                     return@withContext
                 }
@@ -318,19 +302,73 @@ class OverlayController(
                         lp.y = curY.toInt()
                         cursorView?.let { v -> runCatching { wm.updateViewLayout(v, lp) } }
                     }
-                    if (t >= 1f && !arrived.isCompleted) {
-                        if (clickRipple) cursorView?.playTapRipple()
-                        arrived.complete(Unit)
-                    }
                 }
+                addListener(object : AnimatorListenerAdapter() {
+                    override fun onAnimationEnd(animation: Animator) {
+                        lastCursorX = destX
+                        lastCursorY = destY
+                        cursorParams?.let { lp ->
+                            lp.x = destX.toInt()
+                            lp.y = destY.toInt()
+                            cursorView?.let { v -> runCatching { wm.updateViewLayout(v, lp) } }
+                        }
+                        if (clickRipple) cursorView?.playTapRipple()
+                        if (!arrived.isCompleted) arrived.complete(Unit)
+                    }
+
+                    override fun onAnimationCancel(animation: Animator) {
+                        if (!arrived.isCompleted) arrived.complete(Unit)
+                    }
+                })
                 start()
             }
 
             val hideTask = Runnable { hideCursorLocked() }
             hideCursorRunnable = hideTask
-            mainHandler.postDelayed(hideTask, durationMs + 4500L)
+            mainHandler.postDelayed(hideTask, durationMs + 15_000L)
         }
         arrived.await()
+    }
+
+    fun showCursorIdle() {
+        runOnMain {
+            if (cursorView == null) {
+                ensureCursorViewLocked()
+            }
+            hideCursorRunnable?.let { mainHandler.removeCallbacks(it) }
+            val hideTask = Runnable { hideCursorLocked() }
+            hideCursorRunnable = hideTask
+            mainHandler.postDelayed(hideTask, 15_000L)
+        }
+    }
+
+    private fun ensureCursorViewLocked(): FloatingCursorView? {
+        cursorView?.let { return it }
+        val density = service.resources.displayMetrics.density
+        val sizePx = (48 * density).toInt()
+        val tipOffset = 12f
+        val dm = service.resources.displayMetrics
+        if (lastCursorX <= 0f || lastCursorY <= 0f) {
+            lastCursorX = (dm.widthPixels / 2f - tipOffset).coerceAtLeast(0f)
+            lastCursorY = (dm.heightPixels / 2f - tipOffset).coerceAtLeast(0f)
+        }
+        val cv = FloatingCursorView(service)
+        val lp = WindowManager.LayoutParams(
+            sizePx,
+            sizePx,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            x = lastCursorX.toInt()
+            y = lastCursorY.toInt()
+        }
+        return if (runCatching { wm.addView(cv, lp) }.isSuccess) {
+            cursorView = cv
+            cursorParams = lp
+            cv
+        } else null
     }
 
     suspend fun animateDrag(x1: Float, y1: Float, x2: Float, y2: Float) {

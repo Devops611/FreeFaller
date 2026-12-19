@@ -345,7 +345,7 @@ fun FreefallHomeScreen(app: FreefallApp) {
             is ai.freefall.android.brain.Command.OpenSettings -> {
                 overlay.animateCursorTo(wPx * 0.5f, hPx * 0.45f, clickRipple = true, durationMs = 180L)
             }
-            else -> {}
+            else -> overlay.showCursorIdle()
         }
     }
 
@@ -449,6 +449,8 @@ fun FreefallHomeScreen(app: FreefallApp) {
         return try {
             val executor = axService?.let { ActionExecutor(it, mode) }
             val overlay = axService?.overlay
+            overlay?.show("Working...")
+            overlay?.showCursorIdle()
             val loop = BrainLoop(
                 provider = llmProvider,
                 frameRing = app.frameRing,

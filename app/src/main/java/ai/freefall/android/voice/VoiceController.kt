@@ -2,6 +2,7 @@ package ai.freefall.android.voice
 
 import android.content.Context
 import android.content.Intent
+import android.media.AudioAttributes
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -80,12 +81,12 @@ class VoiceController(private val context: Context) {
     var isSpeaking: Boolean = false
         private set
 
-    fun setLanguage(lang: AppLanguage) {
-        currentLanguage = lang
-        if (!ttsReady) return
-        val locale = if (lang.bcp47.isBlank()) Locale.getDefault() else Locale.forLanguageTag(lang.bcp47)
+    @Volatile
+    private var pendingSpeakOnReady: Pair<String, Boolean>? = null
+
+    private fun applyTtsLocale(locale: Locale) {
         var res = tts?.setLanguage(locale)
-        if ((res == TextToSpeech.LANG_MISSING_DATA || res == TextToSpeech.LANG_NOT_SUPPORTED) && lang == AppLanguage.BANGLA) {
+        if ((res == TextToSpeech.LANG_MISSING_DATA || res == TextToSpeech.LANG_NOT_SUPPORTED) && locale.language == "bn") {
             res = tts?.setLanguage(Locale.forLanguageTag("bn-IN"))
         }
         if (res == TextToSpeech.LANG_MISSING_DATA || res == TextToSpeech.LANG_NOT_SUPPORTED) {
@@ -93,55 +94,103 @@ class VoiceController(private val context: Context) {
         }
     }
 
+    private fun autoDetectSpeechLocale(text: String): Locale? = when {
+        text.any { it in '\u0980'..'\u09FF' } -> Locale.forLanguageTag("bn-BD")
+        text.any { it in '\u0900'..'\u097F' } -> Locale.forLanguageTag("hi-IN")
+        else -> null
+    }
+
+    fun setLanguage(lang: AppLanguage) {
+        currentLanguage = lang
+        if (!ttsReady) return
+        val locale = if (lang.bcp47.isBlank()) Locale.getDefault() else Locale.forLanguageTag(lang.bcp47)
+        applyTtsLocale(locale)
+    }
+
     fun initTts() {
         if (tts != null) return
-        tts = TextToSpeech(context.applicationContext) { status ->
-            if (status == TextToSpeech.SUCCESS) {
-                setLanguage(currentLanguage)
-                tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                    override fun onStart(utteranceId: String?) {
-                        isSpeaking = true
-                    }
+        mainHandler.post {
+            if (tts != null) return@post
+            tts = TextToSpeech(context.applicationContext) { status ->
+                if (status == TextToSpeech.SUCCESS) {
+                    tts?.setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_ASSISTANT)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                            .build()
+                    )
+                    ttsReady = true
+                    setLanguage(currentLanguage)
+                    tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                        override fun onStart(utteranceId: String?) {
+                            isSpeaking = true
+                        }
 
-                    override fun onDone(utteranceId: String?) {
-                        isSpeaking = pendingUtterances.size > 1
-                        utteranceId?.let { pendingUtterances.remove(it)?.complete(Unit) }
-                        if (pendingUtterances.isEmpty()) isSpeaking = false
-                    }
+                        override fun onDone(utteranceId: String?) {
+                            isSpeaking = pendingUtterances.size > 1
+                            utteranceId?.let { pendingUtterances.remove(it)?.complete(Unit) }
+                            if (pendingUtterances.isEmpty()) isSpeaking = false
+                        }
 
-                    @Deprecated("Deprecated in Java")
-                    override fun onError(utteranceId: String?) {
-                        utteranceId?.let { pendingUtterances.remove(it)?.complete(Unit) }
-                        if (pendingUtterances.isEmpty()) isSpeaking = false
-                    }
+                        @Deprecated("Deprecated in Java")
+                        override fun onError(utteranceId: String?) {
+                            utteranceId?.let { pendingUtterances.remove(it)?.complete(Unit) }
+                            if (pendingUtterances.isEmpty()) isSpeaking = false
+                        }
 
-                    override fun onError(utteranceId: String?, errorCode: Int) {
-                        utteranceId?.let { pendingUtterances.remove(it)?.complete(Unit) }
-                        if (pendingUtterances.isEmpty()) isSpeaking = false
+                        override fun onError(utteranceId: String?, errorCode: Int) {
+                            utteranceId?.let { pendingUtterances.remove(it)?.complete(Unit) }
+                            if (pendingUtterances.isEmpty()) isSpeaking = false
+                        }
+                    })
+                    pendingSpeakOnReady?.let { (txt, flush) ->
+                        pendingSpeakOnReady = null
+                        speak(txt, flush)
                     }
-                })
-                ttsReady = true
+                }
             }
         }
     }
 
     fun speak(text: String, flush: Boolean = false) {
         val clean = text.trim()
-        if (clean.isEmpty() || !ttsReady) return
-        val id = "ff-${UUID.randomUUID()}"
-        val queueMode = if (flush) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
-        isSpeaking = true
-        tts?.speak(clean, queueMode, null, id)
+        if (clean.isEmpty()) return
+        if (!ttsReady) {
+            pendingSpeakOnReady = clean to flush
+            initTts()
+            return
+        }
+        mainHandler.post {
+            if (currentLanguage == AppLanguage.AUTO) {
+                autoDetectSpeechLocale(clean)?.let { applyTtsLocale(it) }
+            }
+            val id = "ff-${UUID.randomUUID()}"
+            val queueMode = if (flush) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
+            isSpeaking = true
+            tts?.speak(clean, queueMode, null, id)
+        }
     }
 
     suspend fun speakAndAwait(text: String, flush: Boolean = false, timeoutMs: Long = 15_000L) {
         val clean = text.trim()
-        if (clean.isEmpty() || !ttsReady) return
+        if (clean.isEmpty()) return
+        if (!ttsReady) {
+            initTts()
+            var waited = 0
+            while (!ttsReady && waited < 2000) {
+                kotlinx.coroutines.delay(50)
+                waited += 50
+            }
+            if (!ttsReady) return
+        }
         val id = "ff-${UUID.randomUUID()}"
         val deferred = CompletableDeferred<Unit>()
         pendingUtterances[id] = deferred
         val queueMode = if (flush) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
         withContext(Dispatchers.Main.immediate) {
+            if (currentLanguage == AppLanguage.AUTO) {
+                autoDetectSpeechLocale(clean)?.let { applyTtsLocale(it) }
+            }
             isSpeaking = true
             val res = tts?.speak(clean, queueMode, null, id)
             if (res != TextToSpeech.SUCCESS) {
